@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Post a Codex review round to a GitHub PR as a single review.
+"""Post an automated agent review round to a GitHub PR as a single review.
 
-    publish-review --pr 123 --round-file DIR/round-2.json [--new-only] [--disputes DIR/disputes.md] [--dry-run]
+    publish-review --pr 123 --round-file DIR/round-2.json [--reviewer codex|claude|gemini]
+                   [--model MODEL] [--new-only] [--disputes DIR/disputes.md] [--dry-run]
 
 Findings anchored to a file and line become inline comments; everything else
 goes in the review body. If GitHub rejects the inline anchors (the usual cause
@@ -13,65 +14,180 @@ comment. The review body lists it, and its first thread stays the place where
 the author replies.
 
 Prints the review's URL, then one line per inline comment: the comment id, the
-finding id and file:line, tab-separated. publish-reply finds the comments by
-itself; the lines are for a reply posted by hand.
+finding id and file:line, tab-separated. Also writes a sidecar thread map
+`<round-file>.threads.json` (carrying forward threads from prior rounds in the
+same loop) so publish-reply resolves parallel-reviewer threads unambiguously.
 
 Posts as whoever `gh` is authenticated as, so every review is labelled with its
-real author in the body. Nothing here should read as a human review.
+real reviewing agent and model in the body. Nothing here should read as a human
+review.
 
-After it posts, it sets the label approved-by-codex to match the round: on
-when the verdict is `approve`, off for any other verdict. The label creates
-itself in a repository that does not have it yet. The label says what the last
-published round concluded, so a pull request reviewed again loses it until a
-round approves again. --no-label leaves the labels alone.
+After it posts, it sets the provider's approval label (`approved-by-codex`,
+`approved-by-claude`, or `approved-by-gemini`) to match the round: on when the
+verdict is `approve` (and no standing blocker/major finding exists), off for
+any other verdict. The label creates itself in a repository that does not have
+it yet. --no-label leaves the labels alone.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
 import re
 import subprocess
 import sys
+import unittest
+from pathlib import Path
 
-HEADER = "**Codex review.** Posted by an automated convergence loop, not by a human reviewer."
+REVIEWER_CONFIG = {
+    "codex": {
+        "display": "Codex",
+        "label": "approved-by-codex",
+        "color": "1D76DB",
+        "description": "The last Codex review round of this pull request approved it",
+    },
+    "claude": {
+        "display": "Claude",
+        "label": "approved-by-claude",
+        "color": "D97757",
+        "description": "The last Claude review round of this pull request approved it",
+    },
+    "gemini": {
+        "display": "Gemini",
+        "label": "approved-by-gemini",
+        "color": "4285F4",
+        "description": "The last Gemini review round of this pull request approved it",
+    },
+}
 
-APPROVAL_LABEL = "approved-by-codex"
-APPROVAL_LABEL_COLOR = "1D76DB"
-APPROVAL_LABEL_DESCRIPTION = "The last Codex review round of this pull request approved it"
+REVIEWER_ALIASES = {
+    "codex": "codex",
+    "openai": "codex",
+    "claude": "claude",
+    "claude-code": "claude",
+    "anthropic": "claude",
+    "gemini": "gemini",
+    "agy": "gemini",
+    "antigravity": "gemini",
+    "google": "gemini",
+}
 
 # The finding id closes the first line of a finding's comment. publish-reply
 # matches comments to findings with the same pattern, so change both together.
 FINDING_ID = re.compile(r"`([^`]+)`\)_\s*$")
+ROUND_NAME_RE = re.compile(r"^round-(?P<num>\d+)(?P<suffix>.*)\.json$")
 
 
-def gh(args, payload=None):
+def normalize_reviewer(name: str) -> str:
+    key = REVIEWER_ALIASES.get(name.strip().lower())
+    if not key:
+        raise ValueError(f"unknown reviewer {name!r}; expected one of: {', '.join(REVIEWER_CONFIG)}")
+    return key
+
+
+def standing_blocking_ids(review: dict[str, object]) -> list[str]:
+    findings = review.get("findings")
+    if not isinstance(findings, list):
+        return []
+    return [
+        str(f["id"])
+        for f in findings
+        if isinstance(f, dict)
+        and f.get("status") != "withdrawn"
+        and f.get("severity") in ("blocker", "major")
+    ]
+
+
+def validate_approval_consistency(review: dict[str, object]) -> None:
+    if review.get("verdict") == "approve":
+        blocking = standing_blocking_ids(review)
+        if blocking:
+            raise ValueError(
+                f"refusing to publish inconsistent approve verdict with standing blocker/major findings: {', '.join(blocking)}"
+            )
+
+
+def threads_sidecar_path(round_file: Path) -> Path:
+    return Path(f"{round_file}.threads.json")
+
+
+def load_prior_threads(round_file: Path) -> dict[str, int]:
+    """Load finding->comment_id mappings from earlier rounds with the same tag suffix."""
+    match = ROUND_NAME_RE.match(round_file.name)
+    if not match:
+        return {}
+    current_num = int(match["num"])
+    suffix = match["suffix"]
+    merged: dict[str, int] = {}
+    for prev_num in range(1, current_num):
+        prev_sidecar = threads_sidecar_path(round_file.parent / f"round-{prev_num}{suffix}.json")
+        if prev_sidecar.is_file():
+            try:
+                data = json.loads(prev_sidecar.read_text(encoding="utf-8"))
+                mapping = data.get("threads", data) if isinstance(data, dict) else {}
+                if isinstance(mapping, dict):
+                    for k, v in mapping.items():
+                        if isinstance(k, str) and isinstance(v, int):
+                            merged[k] = v
+            except (OSError, json.JSONDecodeError):
+                continue
+    return merged
+
+
+def format_header(
+    reviewer: str,
+    model: str | None = None,
+    effort: str | None = None,
+    lens: str | None = None,
+    fallback_from: str | None = None,
+) -> str:
+    display = REVIEWER_CONFIG[reviewer]["display"]
+    details: list[str] = []
+    if model and model != "default":
+        details.append(model)
+    if effort:
+        details.append(effort)
+    if lens and lens != "general":
+        details.append(f"{lens} lens")
+    qual = f" ({', '.join(details)})" if details else ""
+    line = f"**{display} review{qual}.** Posted by an automated convergence loop, not by a human reviewer."
+    if fallback_from:
+        line += f" _(Fallback from {fallback_from}.)_"
+    return line
+
+
+def gh(args: list[str], payload: dict[str, object] | None = None) -> tuple[int, str, str]:
     proc = subprocess.run(
         ["gh", *args],
         input=json.dumps(payload) if payload is not None else None,
         capture_output=True,
         text=True,
+        check=False,
     )
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def anchored(f):
+def anchored(f: dict[str, object]) -> bool:
     return bool(f["file"] and f["line"])
 
 
-def finding_body(f):
-    parts = [f"**{f['title']}** _({f['severity']}, `{f['id']}`)_", "", f["detail"]]
+def finding_body(f: dict[str, object]) -> str:
+    parts = [f"**{f['title']}** _({f['severity']}, `{f['id']}`)_", "", str(f["detail"])]
     if f.get("suggested_fix"):
         parts += ["", f"**Suggested fix:** {f['suggested_fix']}"]
     return "\n".join(parts)
 
 
-def located_body(f):
+def located_body(f: dict[str, object]) -> str:
     """The finding with its location on top, for a finding listed in the body."""
     if not anchored(f):
         return finding_body(f)
     return f"`{f['file']}:{f['line']}`\n\n{finding_body(f)}"
 
 
-def print_comment_ids(repo, pr, review_id, inline):
+def fetch_and_print_comment_ids(
+    repo: str, pr: str, review_id: int, inline: list[dict[str, object]]
+) -> dict[str, int]:
     code, out, err = gh(
         [
             "api",
@@ -83,52 +199,93 @@ def print_comment_ids(repo, pr, review_id, inline):
     )
     if code != 0:
         print(f"review posted, but its comment ids could not be listed: {err.strip()}", file=sys.stderr)
-        return
-    where = {f["id"]: f"{f['file']}:{f['line']}" for f in inline}
+        return {}
+    where = {str(f["id"]): f"{f['file']}:{f['line']}" for f in inline}
+    posted_map: dict[str, int] = {}
     for row in out.splitlines():
         comment_id, text = json.loads(row)
         match = FINDING_ID.search(text.splitlines()[0]) if text else None
         finding_id = match.group(1) if match else "?"
+        if finding_id != "?":
+            posted_map[finding_id] = int(comment_id)
         print(f"{comment_id}\t{finding_id}\t{where.get(finding_id, '?')}")
+    return posted_map
 
 
-def ensure_label(repo):
-    """Create the approval label when the repository does not have it."""
-    code, _, err = gh(["api", f"repos/{repo}/labels/{APPROVAL_LABEL}"])
+def ensure_label(repo: str, reviewer: str) -> str | None:
+    """Create the reviewer's approval label when the repository does not have it."""
+    cfg = REVIEWER_CONFIG[reviewer]
+    label_name = cfg["label"]
+    code, _, err = gh(["api", f"repos/{repo}/labels/{label_name}"])
     if code == 0:
         return None
     if "404" not in err:
         return f"could not read the label: {err.strip()}"
-    label = {"name": APPROVAL_LABEL, "color": APPROVAL_LABEL_COLOR, "description": APPROVAL_LABEL_DESCRIPTION}
+    label = {"name": label_name, "color": cfg["color"], "description": cfg["description"]}
     code, _, err = gh(["api", "--method", "POST", f"repos/{repo}/labels", "--input", "-"], label)
-    # 422: another run created it in between.
     if code != 0 and "422" not in err:
         return f"could not create the label: {err.strip()}"
     return None
 
 
-def set_approval_label(repo, pr, approved):
-    """Put the approval label on the pull request or take it off. Returns an error or None."""
+def set_approval_label(repo: str, pr: str, reviewer: str, approved: bool) -> str | None:
+    """Put the reviewer's approval label on the pull request or take it off."""
+    label_name = REVIEWER_CONFIG[reviewer]["label"]
     if approved:
-        error = ensure_label(repo)
+        error = ensure_label(repo, reviewer)
         if error:
             return error
         code, _, err = gh(
             ["api", "--method", "POST", f"repos/{repo}/issues/{pr}/labels", "--input", "-"],
-            {"labels": [APPROVAL_LABEL]},
+            {"labels": [label_name]},
         )
         return f"could not add the label: {err.strip()}" if code != 0 else None
-    code, _, err = gh(["api", "--method", "DELETE", f"repos/{repo}/issues/{pr}/labels/{APPROVAL_LABEL}"])
-    # 404: the pull request did not carry the label, or the repository has none.
+    code, _, err = gh(["api", "--method", "DELETE", f"repos/{repo}/issues/{pr}/labels/{label_name}"])
     if code != 0 and "404" not in err:
         return f"could not remove the label: {err.strip()}"
     return None
 
 
-def main():
+class SelfTest(unittest.TestCase):
+    def test_header_formats(self) -> None:
+        self.assertEqual(
+            format_header("codex", "gpt-6.2-sol", "high"),
+            "**Codex review (gpt-6.2-sol, high).** Posted by an automated convergence loop, not by a human reviewer.",
+        )
+        self.assertEqual(
+            format_header("gemini", "gemini-4-neon-high", None, "architect", "codex"),
+            "**Gemini review (gemini-4-neon-high, architect lens).** Posted by an automated convergence loop, not by a human reviewer. _(Fallback from codex.)_",
+        )
+
+    def test_reviewer_normalization(self) -> None:
+        self.assertEqual(normalize_reviewer("agy"), "gemini")
+        self.assertEqual(normalize_reviewer("claude-code"), "claude")
+        self.assertEqual(REVIEWER_CONFIG["gemini"]["label"], "approved-by-gemini")
+        self.assertEqual(REVIEWER_CONFIG["claude"]["label"], "approved-by-claude")
+
+    def test_rejects_approve_with_standing_blocker(self) -> None:
+        bad = {
+            "verdict": "approve",
+            "findings": [{"id": "bug", "status": "new", "severity": "major"}],
+        }
+        with self.assertRaises(ValueError):
+            validate_approval_consistency(bad)
+        ok = {
+            "verdict": "approve",
+            "findings": [
+                {"id": "bug", "status": "withdrawn", "severity": "blocker"},
+                {"id": "nit1", "status": "new", "severity": "nit"},
+            ],
+        }
+        validate_approval_consistency(ok)
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pr", required=True)
-    ap.add_argument("--round-file", required=True)
+    ap.add_argument("--pr")
+    ap.add_argument("--round-file")
+    ap.add_argument("--reviewer", help="codex|claude|gemini (defaults to round-file meta.reviewer)")
+    ap.add_argument("--model", help="model name (defaults to round-file meta.model)")
     ap.add_argument("--disputes", help="markdown file of findings the author contests")
     ap.add_argument("--repo", help="owner/name; defaults to the current repo")
     ap.add_argument(
@@ -136,16 +293,43 @@ def main():
         action="store_true",
         help="inline comments for new findings only; upheld ones are listed in the body",
     )
-    ap.add_argument(
-        "--no-label",
-        action="store_true",
-        help=f"leave the label {APPROVAL_LABEL} as it is",
-    )
+    ap.add_argument("--no-label", action="store_true", help="leave approval labels as they are")
     ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args(argv)
 
-    with open(args.round_file) as fh:
+    if args.self_test:
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(SelfTest)
+        res = unittest.TextTestRunner(verbosity=2).run(suite)
+        return 0 if res.wasSuccessful() else 1
+
+    if not args.pr or not args.round_file:
+        ap.error("--pr and --round-file are required")
+
+    round_path = Path(args.round_file)
+    with open(round_path, encoding="utf-8") as fh:
         review = json.load(fh)
+
+    try:
+        validate_approval_consistency(review)
+    except ValueError as error:
+        sys.exit(f"ERROR: {error}")
+
+    meta = review.get("meta") if isinstance(review.get("meta"), dict) else {}
+    raw_reviewer = args.reviewer or meta.get("reviewer")
+    if not raw_reviewer:
+        sys.exit(
+            "ERROR: reviewer identity is missing. Pass --reviewer (codex|claude|gemini) "
+            "or use a round file written by agent-review."
+        )
+    reviewer = normalize_reviewer(str(raw_reviewer))
+    model = args.model or meta.get("model")
+    effort = meta.get("effort")
+    lens = meta.get("lens")
+    fallback_from = meta.get("fallback_from")
+    approval_label = REVIEWER_CONFIG[reviewer]["label"]
+
+    header = format_header(reviewer, model, effort, lens, fallback_from)
 
     withdrawn = [f for f in review["findings"] if f["status"] == "withdrawn"]
     standing = [f for f in review["findings"] if f["status"] != "withdrawn"]
@@ -154,7 +338,7 @@ def main():
     inline = [f for f in fresh if anchored(f)]
     unanchored = [f for f in fresh if not anchored(f)]
 
-    body = [HEADER, "", f"**Verdict:** `{review['verdict']}`", "", review["summary"]]
+    body = [header, "", f"**Verdict:** `{review['verdict']}`", "", review["summary"]]
 
     if unanchored:
         body += ["", "### Findings not tied to a specific line", ""]
@@ -169,14 +353,14 @@ def main():
         body += [f"- ~~{f['title']}~~ (`{f['id']}`)" for f in withdrawn]
 
     if args.disputes:
-        with open(args.disputes) as fh:
+        with open(args.disputes, encoding="utf-8") as fh:
             disputed = fh.read().strip()
         if disputed:
             body += ["", "### Contested by the author: needs a human call", "", disputed]
 
     comments = [{"path": f["file"], "line": f["line"], "body": finding_body(f)} for f in inline]
 
-    payload = {"body": "\n".join(body), "event": "COMMENT"}
+    payload: dict[str, object] = {"body": "\n".join(body), "event": "COMMENT"}
     if comments:
         payload["comments"] = comments
 
@@ -188,23 +372,22 @@ def main():
         repo = out.strip()
 
     endpoint = f"repos/{repo}/pulls/{args.pr}/reviews"
-
     approved = review["verdict"] == "approve"
 
     if args.dry_run:
         print(f"POST {endpoint}")
         print(json.dumps(payload, indent=2))
         if not args.no_label:
-            print(f"{'add' if approved else 'remove'} label {APPROVAL_LABEL}")
-        return
+            print(f"{'add' if approved else 'remove'} label {approval_label}")
+        return 0
 
     code, out, err = gh(["api", "--method", "POST", endpoint, "--input", "-"], payload)
     if code != 0 and comments:
         print(f"inline anchors rejected, retrying without them: {err.strip()}", file=sys.stderr)
         payload.pop("comments")
-        payload["body"] += "\n\n> Inline anchors were rejected by GitHub; findings are listed above."
+        payload["body"] = str(payload["body"]) + "\n\n> Inline anchors were rejected by GitHub; findings are listed above."
         for f in inline:
-            payload["body"] += f"\n\n{located_body(f)}"
+            payload["body"] = str(payload["body"]) + f"\n\n{located_body(f)}"
         code, out, err = gh(["api", "--method", "POST", endpoint, "--input", "-"], payload)
 
     if code != 0:
@@ -212,18 +395,36 @@ def main():
 
     posted = json.loads(out)
     print(posted.get("html_url", "posted"))
-    if "comments" in payload and posted.get("id"):
-        print_comment_ids(repo, args.pr, posted["id"], inline)
+    thread_map = load_prior_threads(round_path)
+    review_id = int(posted["id"]) if posted.get("id") else None
+    fetch_failed = False
+    if "comments" in payload and review_id is not None:
+        fetched = fetch_and_print_comment_ids(repo, args.pr, review_id, inline)
+        if not fetched and inline:
+            fetch_failed = True
+        thread_map.update(fetched)
+    # Always write the sidecar (even when empty for body-only reviews) so
+    # publish-reply never falls back to a PR-wide scan that could cross into
+    # another parallel reviewer's thread.
+    sidecar_payload: dict[str, object] = {
+        "review_id": review_id,
+        "fetch_failed": fetch_failed,
+        "threads": thread_map,
+    }
+    threads_sidecar_path(round_path).write_text(
+        json.dumps(sidecar_payload, indent=2) + "\n", encoding="utf-8"
+    )
 
     if not args.no_label:
-        error = set_approval_label(repo, args.pr, approved)
+        error = set_approval_label(repo, args.pr, reviewer, approved)
         if error:
             action = "add" if approved else "remove"
             sys.exit(
                 f"the review is posted, so do not post it again. {error}. "
-                f"To set the label by hand: gh pr edit {args.pr} --repo {repo} --{action}-label {APPROVAL_LABEL}"
+                f"To set the label by hand: gh pr edit {args.pr} --repo {repo} --{action}-label {approval_label}"
             )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
