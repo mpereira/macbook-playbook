@@ -22,22 +22,32 @@ Posts as whoever `gh` is authenticated as, so every review is labelled with its
 real reviewing agent and model in the body. Nothing here should read as a human
 review.
 
+The review is posted on the commit agent-review recorded in `meta.commit`, sent
+as the review's `commit_id`, so it binds to what the reviewer read even when
+the pull request's head has moved since. A round with no recorded commit (a
+plan round, or one not written by agent-review) is refused, and so is a commit
+the pull request does not contain, which usually means it was not pushed.
+
 After it posts, it sets the provider's approval label (`approved-by-codex`,
 `approved-by-claude`, or `approved-by-gemini`) to match the round: on when the
-verdict is `approve` (and no standing blocker/major finding exists), off for
-any other verdict. The label creates itself in a repository that does not have
-it yet. --no-label leaves the labels alone.
+verdict is `approve` (and no standing blocker/major finding exists) and the
+reviewed commit is still the pull request's head, off otherwise. The label
+creates itself in a repository that does not have it yet. --no-label leaves
+the labels alone.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REVIEWER_CONFIG = {
     "codex": {
@@ -76,6 +86,8 @@ REVIEWER_ALIASES = {
 # matches comments to findings with the same pattern, so change both together.
 FINDING_ID = re.compile(r"`([^`]+)`\)_\s*$")
 ROUND_NAME_RE = re.compile(r"^round-(?P<num>\d+)(?P<suffix>.*)\.json$")
+# A full SHA-1 or SHA-256 object name, as git rev-parse HEAD prints it.
+COMMIT_SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
 
 def normalize_reviewer(name: str) -> str:
@@ -105,6 +117,61 @@ def validate_approval_consistency(review: dict[str, object]) -> None:
             raise ValueError(
                 f"refusing to publish inconsistent approve verdict with standing blocker/major findings: {', '.join(blocking)}"
             )
+
+
+def reviewed_commit(review: dict[str, object]) -> str:
+    meta = review.get("meta")
+    commit = meta.get("commit") if isinstance(meta, dict) else None
+    if not isinstance(commit, str) or not COMMIT_SHA.match(commit):
+        raise ValueError(
+            "the round file records no reviewed commit (meta.commit), so the review cannot "
+            "be bound to what the reviewer read. agent-review records it for code rounds, "
+            "run on a checkout whose tracked files match HEAD. Plan rounds have none and "
+            "are not published to a pull request."
+        )
+    return commit
+
+
+def check_commit_in_pull_request(
+    commit: str, pr: str, head_sha: str, pr_commits: set[str]
+) -> tuple[str | None, str | None]:
+    """Return (error, warning) for posting a review of commit on the pull request."""
+    if commit == head_sha:
+        return None, None
+    if commit not in pr_commits:
+        return (
+            f"commit {commit} is not a commit of pull request {pr}, whose head is {head_sha}. "
+            "Push the reviewed commit to the pull request's branch, then publish again.",
+            None,
+        )
+    return (
+        None,
+        f"pull request {pr} has moved on to {head_sha} since the reviewed commit {commit}. "
+        "The review is posted on the reviewed commit, so GitHub shows an inline comment as "
+        "outdated where a later commit changed its line, and the approval label stays off.",
+    )
+
+
+def pull_request_commits(repo: str, pr: str, commit: str) -> tuple[str, set[str]]:
+    """The pull request's head SHA, and its commits when commit is not the head."""
+    code, out, err = gh(["api", f"repos/{repo}/pulls/{pr}", "--jq", ".head.sha"])
+    if code != 0:
+        sys.exit(f"could not read pull request {pr}: {err.strip()}")
+    head_sha = out.strip()
+    if commit == head_sha:
+        return head_sha, {head_sha}
+    # GitHub lists at most 250 commits of a pull request.
+    code, out, err = gh(
+        ["api", "--paginate", f"repos/{repo}/pulls/{pr}/commits", "--jq", ".[].sha"]
+    )
+    if code != 0:
+        sys.exit(f"could not list the commits of pull request {pr}: {err.strip()}")
+    return head_sha, set(out.split())
+
+
+def load_round(path: Path) -> dict[str, object]:
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def threads_sidecar_path(round_file: Path) -> Path:
@@ -279,6 +346,72 @@ class SelfTest(unittest.TestCase):
         }
         validate_approval_consistency(ok)
 
+    # The tests below drive main() with gh and the round file replaced, in
+    # --dry-run, so they write nothing and pass in a read-only sandbox.
+    COMMIT_A = "a" * 40
+    COMMIT_B = "b" * 40
+
+    def round_with(self, commit: str | None) -> dict[str, object]:
+        meta: dict[str, object] = {"reviewer": "codex", "model": "gpt-test", "effort": "high"}
+        if commit is not None:
+            meta["commit"] = commit
+        finding = {
+            "id": "off-by-one", "status": "new", "severity": "minor", "file": "a.py",
+            "line": 3, "title": "Off by one", "detail": "Skips the last item.",
+            "suggested_fix": "Use <=.",
+        }
+        return {"verdict": "approve", "summary": "Fine.", "findings": [finding], "meta": meta}
+
+    def run_main(
+        self, review: dict[str, object], head: str, pr_commits: list[str]
+    ) -> tuple[str, str, mock.MagicMock]:
+        def fake_gh(args: list[str], payload: dict[str, object] | None = None) -> tuple[int, str, str]:
+            if args[:2] == ["api", "repos/o/r/pulls/7"]:
+                return 0, head + "\n", ""
+            if args[:3] == ["api", "--paginate", "repos/o/r/pulls/7/commits"]:
+                return 0, "".join(f"{sha}\n" for sha in pr_commits), ""
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        gh_mock = mock.MagicMock(side_effect=fake_gh)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch(f"{__name__}.load_round", return_value=review))
+            stack.enter_context(mock.patch(f"{__name__}.gh", gh_mock))
+            stack.enter_context(contextlib.redirect_stdout(stdout))
+            stack.enter_context(contextlib.redirect_stderr(stderr))
+            main(["--pr", "7", "--repo", "o/r", "--round-file", "round-1.json", "--dry-run"])
+        return stdout.getvalue(), stderr.getvalue(), gh_mock
+
+    def posted_payload(self, stdout: str) -> dict[str, object]:
+        return json.loads(stdout.split("\n", 1)[1].rsplit("\n", 2)[0])
+
+    def test_refuses_round_without_commit(self) -> None:
+        with self.assertRaises(SystemExit) as raised:
+            self.run_main(self.round_with(None), self.COMMIT_A, [])
+        self.assertIn("meta.commit", str(raised.exception.code))
+
+    def test_review_is_bound_to_reviewed_commit(self) -> None:
+        stdout, stderr, _ = self.run_main(self.round_with(self.COMMIT_A), self.COMMIT_A, [])
+        payload = self.posted_payload(stdout)
+        self.assertEqual(payload["commit_id"], self.COMMIT_A)
+        self.assertIn("**Verdict:** `approve`", str(payload["body"]))
+        self.assertTrue(str(payload["body"]).startswith(format_header("codex", "gpt-test", "high")))
+        self.assertTrue(stdout.rstrip().endswith("add label approved-by-codex"))
+        self.assertEqual(stderr, "")
+
+    def test_refuses_commit_outside_pull_request(self) -> None:
+        with self.assertRaises(SystemExit) as raised:
+            self.run_main(self.round_with(self.COMMIT_A), self.COMMIT_B, [self.COMMIT_B])
+        self.assertIn("is not a commit of pull request 7", str(raised.exception.code))
+
+    def test_review_of_older_commit_posts_without_approval_label(self) -> None:
+        stdout, stderr, _ = self.run_main(
+            self.round_with(self.COMMIT_A), self.COMMIT_B, [self.COMMIT_A, self.COMMIT_B]
+        )
+        self.assertEqual(self.posted_payload(stdout)["commit_id"], self.COMMIT_A)
+        self.assertTrue(stdout.rstrip().endswith("remove label approved-by-codex"))
+        self.assertIn("has moved on to", stderr)
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
@@ -307,11 +440,11 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--pr and --round-file are required")
 
     round_path = Path(args.round_file)
-    with open(round_path, encoding="utf-8") as fh:
-        review = json.load(fh)
+    review = load_round(round_path)
 
     try:
         validate_approval_consistency(review)
+        commit = reviewed_commit(review)
     except ValueError as error:
         sys.exit(f"ERROR: {error}")
 
@@ -360,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
 
     comments = [{"path": f["file"], "line": f["line"], "body": finding_body(f)} for f in inline]
 
-    payload: dict[str, object] = {"body": "\n".join(body), "event": "COMMENT"}
+    payload: dict[str, object] = {"body": "\n".join(body), "event": "COMMENT", "commit_id": commit}
     if comments:
         payload["comments"] = comments
 
@@ -371,8 +504,15 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"could not determine repo: {err.strip()}")
         repo = out.strip()
 
+    head_sha, pr_commits = pull_request_commits(repo, args.pr, commit)
+    error, warning = check_commit_in_pull_request(commit, args.pr, head_sha, pr_commits)
+    if error:
+        sys.exit(f"ERROR: {error}")
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
+
     endpoint = f"repos/{repo}/pulls/{args.pr}/reviews"
-    approved = review["verdict"] == "approve"
+    approved = review["verdict"] == "approve" and commit == head_sha
 
     if args.dry_run:
         print(f"POST {endpoint}")
@@ -391,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         code, out, err = gh(["api", "--method", "POST", endpoint, "--input", "-"], payload)
 
     if code != 0:
-        sys.exit(f"failed to post review: {err.strip()}")
+        sys.exit(f"failed to post the review of commit {commit}: {err.strip()}")
 
     posted = json.loads(out)
     print(posted.get("html_url", "posted"))

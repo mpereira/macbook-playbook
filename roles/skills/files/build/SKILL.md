@@ -15,8 +15,7 @@ Order: **plan -> questions -> implement -> validate -> loop -> ship or report**.
 If the user named one, use it. Otherwise look for a plan from `/brief`:
 
 ```bash
-ls -t "$(git rev-parse --show-toplevel)/.agents/plans/"*.md \
-      "$(git rev-parse --show-toplevel)/.claude/plans/"*.md 2>/dev/null | head
+ls -t "$(git rev-parse --show-toplevel)/.agents/plans/"*.md 2>/dev/null | head
 ```
 
 If a plan exists and matches the request, state which one you are using and
@@ -43,14 +42,19 @@ and module seams.
 Work through the plan's vertical slices in order. Where reality contradicts the
 plan, reality wins; record the divergence clearly for the report.
 
-Check the repo's pull request doc for when to commit:
+Commit before every review round. A code round reviews the commit at `HEAD`,
+and `agent-review` refuses to start while tracked files have uncommitted
+changes, because the reviewer would read content no commit holds (see
+`converge`, "Code rounds review a commit"). Work on a branch, not the main
+branch.
 
 - When the repo's docs say every change goes through a draft PR with published
   review rounds (such as `mpereira-org`'s `agent_docs/pr_review_process.md`),
-  commit, push, and open the draft PR before running the review loop, and push
-  fixes as new commits between rounds.
-- When the repo has no such doc and the user did not ask to commit, leave the
-  changes uncommitted during the loop so history stays clean.
+  push and open the draft PR before running the review loop, and commit and
+  push fixes as new commits between rounds, so each round's commit is on the
+  PR before the round starts.
+- When the repo has no such doc, commit locally between rounds and leave
+  pushing and history shaping to the repo's docs or the user.
 
 ## 5. Fresh validation before every review round
 
@@ -80,10 +84,12 @@ Code mode runs all rounds without checkpointing, stopping early only for a
 contested finding or a stalemate.
 
 Between rounds: verify every finding against the actual code before accepting
-it, fix what holds up, re-run local validation on the updated tree, write
-`reply-N.md` marking each finding `FIXED` (with commit SHA when committed) or
-`DISPUTED` (with file:line evidence), publish replies if the repo publishes
-rounds, then run the next round.
+it, fix what holds up, re-run local validation on the updated tree, commit the
+fixes (and push them if the repo publishes rounds), write `reply-N.md` marking
+each finding `FIXED` (with the commit SHA) or `DISPUTED` (with file:line
+evidence), publish replies if the repo publishes rounds, then run the next
+round. Do not commit while a round runs: `agent-review` rejects a round whose
+`HEAD` or tracked files changed before the reviewer returned.
 
 `converge` owns the stopping rules and the disagreement rule: **never make a
 change you believe is wrong just to end the loop.**

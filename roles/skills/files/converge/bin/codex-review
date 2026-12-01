@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-# Compatibility wrapper that delegates to agent-review for Codex only.
-# Uses --no-fallback so legacy callers without --author never fall back to
-# the authoring provider.
-set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "$SCRIPT_DIR/agent-review" --reviewer codex --no-fallback "$@"

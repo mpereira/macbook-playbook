@@ -54,7 +54,28 @@ Three scripts live in this skill directory:
 - `~/.agents/skills/converge/bin/publish-review` (posts review round + sets `approved-by-<reviewer>`)
 - `~/.agents/skills/converge/bin/publish-reply` (posts author replies; `--author` is required)
 
-`bin/codex-review` remains as a compatibility wrapper calling `agent-review --reviewer codex`.
+Run them by these exact paths. Claude Code's sandbox exempts
+`~/.agents/skills/converge/bin/agent-review` by matching the command text, and
+the reviewer CLIs it starts need to run outside the sandbox.
+
+## Code rounds review a commit
+
+In code mode, `agent-review` reviews the commit at `HEAD`, not your working
+tree:
+
+- **Commit before every round.** It refuses to start while tracked files have
+  uncommitted changes (staged or not). The reviewer reads the working tree, so
+  a verdict on a dirty checkout would cover content that no commit holds.
+  Untracked files do not count: no commit holds them, and the loop's own
+  artifacts are untracked.
+- **Push before the round when the round goes to a PR.** `agent-review`
+  records `HEAD` as `meta.commit` in the round file, and `publish-review` posts
+  the review on that commit. It refuses a commit the PR does not contain, and
+  it refuses a round file with no `meta.commit` (plan rounds have none).
+- **Leave the checkout alone while a round runs.** If `HEAD` moves or a
+  tracked file changes before the reviewer returns, `agent-review` rejects the
+  round and writes nothing. Commit and push the fixes for round N only after
+  round N has finished, then run round N+1.
 
 ## The loop
 
@@ -70,6 +91,8 @@ OUT="$(git rev-parse --show-toplevel)/.agents/converge" && mkdir -p "$OUT"
 
 **Round 1**
 
+In code mode, commit the work first, and push it when the round goes to a PR.
+
 ```bash
 ~/.agents/skills/converge/bin/agent-review \
   --mode code --base origin/main --round 1 \
@@ -82,9 +105,10 @@ read it.
 
 **Rounds 2+**
 
-Write your response to `$OUT/reply-N.md` first: one section per finding, under
-a heading carrying the finding id and `FIXED` or `DISPUTED`, such as
-`## stale-cursor-on-retry: FIXED`. Then:
+In code mode, commit your fixes as new commits, and push them when the round
+goes to a PR. Write your response to `$OUT/reply-N.md`: one section per
+finding, under a heading carrying the finding id and `FIXED` (with the commit
+SHA) or `DISPUTED`, such as `## stale-cursor-on-retry: FIXED`. Then:
 
 ```bash
 ~/.agents/skills/converge/bin/agent-review \
@@ -156,10 +180,13 @@ Round 2 (codex / gpt-6.2-sol) - revise (2 standing, 1 withdrawn)
 ## Publishing to a GitHub PR
 
 `publish-review` reads `meta.reviewer` and `meta.model` from `round-N.json`,
-labels the review body with the real reviewer and model, and sets that
-provider's approval label (`approved-by-codex`, `approved-by-claude`, or
-`approved-by-gemini`) when `verdict == "approve"` (or removes it on any other
-verdict).
+labels the review body with the real reviewer and model, and posts the review
+on the commit in `meta.commit`, so the review stays bound to what the reviewer
+read even if the PR's head moves before it is posted. It sets that provider's
+approval label (`approved-by-codex`, `approved-by-claude`, or
+`approved-by-gemini`) when `verdict == "approve"` and the reviewed commit is
+still the PR's head, and removes it otherwise. Publish only code rounds, after
+pushing the reviewed commit.
 
 ```bash
 ~/.agents/skills/converge/bin/publish-review \
@@ -186,8 +213,10 @@ Post your replies with `publish-reply`, always passing your real identity in
 Two publishing modes, chosen by the repo's docs:
 
 - **Publish the outcome** (default when repo docs say nothing): run locally,
-  preview with `--dry-run`, and ask before posting.
+  preview with `--dry-run`, and ask before posting. Push the reviewed commit
+  before publishing.
 - **Publish every round** (when the repo's PR doc says review runs on the PR):
-  publish each round without `--dry-run` and without asking, commit and push
-  fixes as new commits (never amend or force-push between rounds), and post
+  push before each round, publish each round without `--dry-run` and without
+  asking, commit and push fixes as new commits (never amend or force-push
+  between rounds, which would drop reviewed commits from the PR), and post
   replies with `publish-reply --author ...`.
