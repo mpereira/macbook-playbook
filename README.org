@@ -173,6 +173,7 @@ TODO:
     | Setting                                  | Role            |
     | =agent_skills_extra_monorepos=           | skills          |
     | =claude_sandbox_extra_excluded_commands= | claude          |
+    | =claude_sandbox_extra_writable_paths=    | claude          |
     | =claude_user_instructions=               | claude          |
     | =dotemacs_repository=                    | dotemacs        |
     | =dotfiles_repository=                    | dotfiles        |
@@ -699,7 +700,8 @@ TODO:
      - The [[https://code.claude.com/docs/en/sandboxing][Bash sandbox]] stops shell commands and every process they start.
        It also limits writes to the working directory, a temporary directory,
        and the package caches in =claude_sandbox_writable_paths= (uv, Terraform
-       and Cargo). Claude can't retry a blocked command outside the sandbox,
+       and Cargo), plus the ones in =claude_sandbox_extra_writable_paths=
+       from the private vars file. Claude can't retry a blocked command outside the sandbox,
        and Claude Code refuses to start if the sandbox is unavailable.
 
      Every pnpm that Claude runs, sandboxed or not, uses its own store,

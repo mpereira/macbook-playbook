@@ -65,6 +65,15 @@ claude_sandbox_writable_paths:
   - ~/.clojure/tools
   - ~/.clojure/.cpcache
 
+# More paths in the claude_sandbox_writable_paths format, for one person's
+# projects, such as a build directory on an external volume. Set it in the
+# private vars file (see "Secrets" in README.org) rather than here. Name a
+# directory of its own, not a whole volume: everything under it is writable by
+# every sandboxed command.
+claude_sandbox_extra_writable_paths: []
+
+claude_sandbox_all_writable_paths: "{{ claude_sandbox_writable_paths + claude_sandbox_extra_writable_paths }}"
+
 # Directories where sandboxed commands may create and connect to Unix sockets.
 # Terraform starts each provider as a plugin process that listens on a Unix
 # socket in $TMPDIR, so terraform validate, plan and console need this. These
@@ -189,7 +198,7 @@ claude_managed_settings:
     network:
       allowUnixSockets: "{{ claude_sandbox_unix_socket_directories }}"
     filesystem:
-      allowWrite: "{{ claude_sandbox_writable_paths }}"
+      allowWrite: "{{ claude_sandbox_all_writable_paths }}"
       denyWrite: "{{ claude_write_protected_paths }}"
       denyRead: "{{ claude_read_protected_paths }}"
   # Keep the restrictions the desktop app passes to Claude Code. Without this,
