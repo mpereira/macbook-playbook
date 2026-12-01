@@ -15,6 +15,11 @@
     # version starts the next time Claude opens.
     install_options: no-quit
 
+- name: Install and upgrade Claude Code CLI
+  homebrew_cask:
+    name: claude-code
+    state: latest
+
 - name: Ensure the Claude Code user directory exists
   file:
     path: "{{ home_directory }}/.claude"

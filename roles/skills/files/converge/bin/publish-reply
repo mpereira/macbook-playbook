@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Post the author's reply to a Codex review round on a GitHub PR.
+"""Post the author's reply to an agent review round on a GitHub PR.
 
-    publish-reply --pr 123 --round-file DIR/round-1.json --reply DIR/reply-1.md [--dry-run]
+    publish-reply --pr 123 --round-file DIR/round-1.json --reply DIR/reply-1.md --author "Codex (gpt-6.2-sol)" [--dry-run]
 
 Reads the same reply-N.md the next review round takes: one section per
 finding, under a heading that carries the finding id, such as
@@ -9,51 +9,55 @@ finding, under a heading that carries the finding id, such as
 names a finding of the round.
 
 A finding that publish-review posted as an inline comment gets its section as
-a reply in that comment's thread. When a finding has more than one thread, the
-latest one gets the reply. The other findings go in one pull request comment,
-each under its id.
+a reply in that comment's thread. Uses the `<round-file>.threads.json` sidecar
+written by `publish-review` first so parallel reviewers with colliding finding
+IDs always receive replies on their own threads; falls back to scanning PR
+comments only when the sidecar is absent.
 
-Posts as whoever `gh` is authenticated as, so every reply carries a header
-naming its real author. --dry-run still reads the pull request's comments, to
-show where each reply would go.
+Posts as whoever `gh` is authenticated as, so `--author` is required and every
+reply carries a header naming the real coding agent. --dry-run still reads the
+pull request's comments, to show where each reply would go.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
 import re
 import subprocess
 import sys
+import tempfile
+import unittest
+from pathlib import Path
 
 # The finding id closes the first line of a comment that publish-review posts.
 # Change both scripts together.
 FINDING_ID = re.compile(r"`([^`]+)`\)_\s*$")
 
 
-def gh(args, payload=None):
+def gh(args: list[str], payload: dict[str, object] | None = None) -> tuple[int, str, str]:
     proc = subprocess.run(
         ["gh", *args],
         input=json.dumps(payload) if payload is not None else None,
         capture_output=True,
         text=True,
+        check=False,
     )
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def sections(text, ids):
-    """Split the reply into {finding id: (status, body)}, in the reply's order.
-
-    The status is what the heading says besides the id, usually FIXED or
-    DISPUTED.
-    """
+def sections(text: str, ids: list[str]) -> dict[str, tuple[str, str]]:
+    """Split the reply into {finding id: (status, body)}, in the reply's order."""
     names = {i: re.compile(rf"(?<![\w-]){re.escape(i)}(?![\w-])") for i in ids}
-    found, current, fenced = {}, None, False
+    found: dict[str, tuple[str, list[str]]] = {}
+    current: str | None = None
+    fenced = False
     for line in text.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
         elif line.startswith("#") and not fenced:
             named = [i for i in ids if names[i].search(line)]
             if named:
-                # One id can end with another one; the longest match is the finding.
                 current = max(named, key=len)
                 rest = names[current].sub("", line.lstrip("#"), count=1)
                 found[current] = (rest.strip(" `:()[]-–—"), [])
@@ -63,8 +67,58 @@ def sections(text, ids):
     return {i: (status, "\n".join(lines).strip()) for i, (status, lines) in found.items()}
 
 
-def threads(repo, pr):
-    """Map each finding id to its latest top-level review comment on the PR."""
+def parse_sidecar_data(data: object) -> tuple[dict[str, int], int | None, bool] | None:
+    if not isinstance(data, dict):
+        return None
+    if "threads" in data and isinstance(data["threads"], dict):
+        mapping = {str(k): int(v) for k, v in data["threads"].items() if isinstance(v, int)}
+        review_id = int(data["review_id"]) if isinstance(data.get("review_id"), int) else None
+        fetch_failed = bool(data.get("fetch_failed", False))
+        return mapping, review_id, fetch_failed
+    mapping = {str(k): int(v) for k, v in data.items() if isinstance(v, int)}
+    return mapping, None, False
+
+
+def load_sidecar_threads(round_file: Path) -> tuple[dict[str, int], int | None, bool] | None:
+    sidecar = Path(f"{round_file}.threads.json")
+    if not sidecar.is_file():
+        return None
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return parse_sidecar_data(data)
+
+
+def threads_for_review(repo: str, pr: str, review_id: int) -> dict[str, int]:
+    code, out, err = gh(
+        [
+            "api",
+            "--paginate",
+            f"repos/{repo}/pulls/{pr}/reviews/{review_id}/comments",
+            "--jq",
+            ".[] | [.id, .body] | @json",
+        ]
+    )
+    if code != 0:
+        sys.exit(f"could not list comments for review {review_id}: {err.strip()}")
+    found: dict[str, int] = {}
+    for row in out.splitlines():
+        comment_id, text = json.loads(row)
+        match = FINDING_ID.search(text.splitlines()[0]) if text else None
+        if match:
+            found[match.group(1)] = int(comment_id)
+    return found
+
+
+def threads(repo: str, pr: str, round_file: Path) -> dict[str, int]:
+    """Map each finding id to its review comment id for this review loop."""
+    sidecar = load_sidecar_threads(round_file)
+    if sidecar is not None:
+        mapping, review_id, fetch_failed = sidecar
+        if fetch_failed and review_id is not None:
+            mapping.update(threads_for_review(repo, pr, review_id))
+        return mapping
     code, out, err = gh(
         [
             "api",
@@ -76,28 +130,71 @@ def threads(repo, pr):
     )
     if code != 0:
         sys.exit(f"could not list the review comments: {err.strip()}")
-    latest = {}
+    latest: dict[str, int] = {}
     for row in out.splitlines():
         comment_id, text = json.loads(row)
         match = FINDING_ID.search(text.splitlines()[0]) if text else None
         if match:
-            latest[match.group(1)] = max(comment_id, latest.get(match.group(1), 0))
+            latest[match.group(1)] = max(int(comment_id), latest.get(match.group(1), 0))
     return latest
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--pr", required=True)
-    ap.add_argument("--round-file", required=True, help="the round the reply answers")
-    ap.add_argument("--reply", required=True, help="reply-N.md, one section per finding id")
-    ap.add_argument("--repo", help="owner/name; defaults to the current repo")
-    ap.add_argument("--author", default="Claude Code", help="the agent named in the header")
-    ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
+class SelfTest(unittest.TestCase):
+    def test_sections_parsing(self) -> None:
+        text = "## foo-bar: FIXED\nFixed in abc1234.\n## baz: DISPUTED\nNot reachable.\n"
+        parsed = sections(text, ["foo-bar", "baz"])
+        self.assertEqual(parsed["foo-bar"], ("FIXED", "Fixed in abc1234."))
+        self.assertEqual(parsed["baz"], ("DISPUTED", "Not reachable."))
 
-    with open(args.round_file) as fh:
+    def test_author_is_required(self) -> None:
+        with self.assertRaises(SystemExit):
+            main(["--pr", "1", "--round-file", "r.json", "--reply", "rep.md"])
+
+    def test_sidecar_thread_resolution(self) -> None:
+        self.assertEqual(
+            parse_sidecar_data({"stale-retry": 1001}),
+            ({"stale-retry": 1001}, None, False),
+        )
+        self.assertEqual(
+            parse_sidecar_data({"review_id": 42, "fetch_failed": False, "threads": {}}),
+            ({}, 42, False),
+        )
+        self.assertEqual(
+            parse_sidecar_data({"review_id": 42, "fetch_failed": True, "threads": {"a": 1}}),
+            ({"a": 1}, 42, True),
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pr")
+    ap.add_argument("--round-file", help="the round the reply answers")
+    ap.add_argument("--reply", help="reply-N.md, one section per finding id")
+    ap.add_argument("--repo", help="owner/name; defaults to the current repo")
+    ap.add_argument(
+        "--author",
+        help="the authoring agent named in the header, e.g. 'Claude Code (claude-opus-5-5)', 'Codex (gpt-6.2-sol)', or 'Antigravity (Gemini 4 Neon)'",
+    )
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args(argv)
+
+    if args.self_test:
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(SelfTest)
+        res = unittest.TextTestRunner(verbosity=2).run(suite)
+        return 0 if res.wasSuccessful() else 1
+
+    if not args.pr or not args.round_file or not args.reply or not args.author:
+        ap.error("--pr, --round-file, --reply, and --author are required")
+
+    author = args.author.strip()
+    if not author:
+        ap.error("--author cannot be empty")
+
+    round_path = Path(args.round_file)
+    with open(round_path, encoding="utf-8") as fh:
         review = json.load(fh)
-    with open(args.reply) as fh:
+    with open(args.reply, encoding="utf-8") as fh:
         found = sections(fh.read(), [f["id"] for f in review["findings"]])
 
     if not found:
@@ -113,11 +210,11 @@ def main():
             sys.exit(f"could not determine repo: {err.strip()}")
         repo = out.strip()
 
-    header = f"**{args.author}.** Written by the coding agent of this pull request, not by a human."
-    thread = threads(repo, args.pr)
+    header = f"**{author}.** Written by the coding agent of this pull request, not by a human."
+    thread = threads(repo, args.pr, round_path)
 
-    # (what the request answers, endpoint, body)
-    requests, loose = [], []
+    requests: list[tuple[str, str, str]] = []
+    loose: list[str] = []
     for finding_id, (status, text) in found.items():
         if finding_id in thread:
             parts = [header, f"**{status}**" if status else "", text]
@@ -130,7 +227,7 @@ def main():
         endpoint = f"repos/{repo}/issues/{args.pr}/comments"
         requests.append(("the findings with no thread", endpoint, "\n\n".join([header, *loose])))
 
-    failed = []
+    failed: list[str] = []
     for answers, endpoint, body in requests:
         if args.dry_run:
             print(f"POST {endpoint}")
@@ -145,7 +242,8 @@ def main():
 
     if failed:
         sys.exit(f"not posted: {', '.join(failed)}. The other replies are on the pull request.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

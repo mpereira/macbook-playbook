@@ -115,10 +115,15 @@ claude_sandbox_excluded_commands:
   # host path, so these can write anywhere.
   - docker
   - docker *
-  # Codex writes its sessions to ~/.codex, and macOS won't start Codex's own
-  # sandbox inside this one. Outside it, Codex sandboxes the commands it runs.
-  # The converge skill's codex-review runs codex exec.
+  # Reviewer CLIs write session state under ~/.codex, ~/.claude, or
+  # ~/.gemini/antigravity-cli, and macOS will not nest sandboxes. Outside this
+  # sandbox, each reviewer CLI runs in its own read-only mode.
   - codex exec *
+  - agy *
+  - claude -p *
+  - ~/.agents/skills/converge/bin/agent-review *
+  - ~/.agents/skills/converge/bin/codex-review *
+  - ~/.claude/skills/converge/bin/agent-review *
   - ~/.claude/skills/converge/bin/codex-review *
 
 # More commands in the claude_sandbox_excluded_commands format, for projects
@@ -169,6 +174,7 @@ claude_managed_settings:
       {{ claude_write_protected_paths | map('regex_replace', '^(.*)$', 'Edit(\1/**)') | list
          + claude_read_protected_paths | map('regex_replace', '^(.*)$', 'Read(\1/**)') | list }}
   env:
+    AGENT_COAUTHOR: "Claude <noreply@anthropic.com>"
     ANSIBLE_LOCAL_TEMP: "{{ claude_ansible_temporary_directory }}/local"
     ANSIBLE_REMOTE_TEMP: "{{ claude_ansible_temporary_directory }}/remote"
     npm_config_store_dir: "{{ claude_pnpm_store_directory }}"

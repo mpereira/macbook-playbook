@@ -1,0 +1,5 @@
+---
+- name: Install Antigravity CLI
+  homebrew_cask:
+    name: antigravity-cli
+    state: latest
