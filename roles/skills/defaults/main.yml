@@ -1,11 +1,11 @@
 ---
-# Agent skills shared by Claude Code and Codex.
+# Agent skills shared by Claude Code, Codex, and Antigravity.
 #
 # Layout: the canonical content lives under ~/.agents/skills (the vendor-neutral
-# location Codex reads natively) and is symlinked into ~/.claude/skills, which is
-# the only place Claude Code looks. No ~/.codex/skills symlinks are created:
-# Codex already reads ~/.agents/skills, so a second copy there would make every
-# skill appear twice in its selector.
+# location Codex and Antigravity read natively) and is symlinked into
+# ~/.claude/skills, which is the only place Claude Code looks. No ~/.codex/skills
+# symlinks are created: Codex already reads ~/.agents/skills, so a second copy
+# there would make every skill appear twice in its selector.
 #
 # Git-backed entries are updated by "make provision". Add an optional
 # "version: <branch|tag|sha>" to any git-backed
@@ -14,14 +14,40 @@
 # Skills maintained in this playbook under roles/skills/files/<name>.
 #
 # brief, build, converge and review are one workflow: brief and build hand off
-# to each other, and brief, build and review run their Codex loop through
-# converge's bin/codex-review. Keep the four together.
+# to each other, and brief, build and review run their cross-model review loops
+# through converge's bin/agent-review. Keep the four together.
 agent_skills_local:
   - asd-ste100
   - brief
   - build
   - converge
   - review
+
+# Default review models and fallback routing written to ~/.agents/converge.json.
+# Interactive CLI sessions use each CLI's own built-in defaults; this file sets
+# the default model/effort used specifically for automated review rounds, and
+# any task can override them on the command line (--reviewer provider:model).
+agent_review_defaults:
+  default_reviewers_by_author:
+    claude:
+      - codex
+      - gemini
+    gemini:
+      - codex
+      - claude
+    codex:
+      - gemini
+      - claude
+  providers:
+    codex:
+      model: gpt-6.2-sol
+      effort: high
+    claude:
+      model: claude-opus-5-5
+      effort: high
+    gemini:
+      model: gemini-4-neon-high
+      effort: null
 
 # Skills whose entire git repository *is* the skill. Cloned directly into the
 # canonical location (~/.agents/skills/<name>).

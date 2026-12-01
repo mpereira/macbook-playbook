@@ -1,0 +1,23 @@
+---
+- name: Install Codex CLI
+  homebrew_cask:
+    name: codex
+    state: latest
+
+# Earlier revisions linked ChatGPT.app's bundled codex into ~/.local/bin/codex,
+# which shadows /opt/homebrew/bin/codex on PATH. Inspect without following
+# symlinks so we only delete that exact legacy symlink and never touch a
+# user-managed binary, directory, or other symlink.
+- name: Check legacy ChatGPT-bundled codex symlink
+  stat:
+    path: "{{ home_directory }}/.local/bin/codex"
+    follow: false
+  register: legacy_codex_symlink
+
+- name: Remove legacy ChatGPT-bundled codex symlink
+  file:
+    path: "{{ home_directory }}/.local/bin/codex"
+    state: absent
+  when:
+    - legacy_codex_symlink.stat.islnk | default(false)
+    - legacy_codex_symlink.stat.lnk_target == '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'

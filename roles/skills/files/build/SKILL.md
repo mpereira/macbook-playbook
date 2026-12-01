@@ -1,100 +1,102 @@
 ---
 name: build
-description: 'Implement a feature and loop with Codex until the code converges. Resolves open questions first, implements, runs the repo validation commands, then reviews the diff with a second agent until no blocking findings remain. Use when the user says build, build it, implement this, ship this, or hands over a plan produced by /brief.'
+description: 'Implement a feature and loop with a cross-model reviewer until the code converges. Resolves open questions first, implements, runs fresh repo validation commands, then reviews the diff with another model family until no blocking findings remain. Use when the user says build, build it, implement this, ship this, or hands over a plan produced by /brief.'
 ---
 
 # Build
 
-Phase two. Implement, then let a second agent try to break it before the user
-ever sees it.
+Phase two. Implement, validate on the exact tree, then let another model family
+try to break it before a human sees it.
 
-Order: **plan → questions → implement → validate → loop**.
+Order: **plan -> questions -> implement -> validate -> loop -> ship or report**.
 
 ## 1. Find the plan
 
 If the user named one, use it. Otherwise look for a plan from `/brief`:
 
 ```bash
-ls -t "$(git rev-parse --show-toplevel)/.claude/plans/"*.md 2>/dev/null | head
+ls -t "$(git rev-parse --show-toplevel)/.agents/plans/"*.md \
+      "$(git rev-parse --show-toplevel)/.claude/plans/"*.md 2>/dev/null | head
 ```
 
-If a plan exists and plausibly matches the request, say which one you are using
-and continue. If several match, ask which. If none exists, treat the user's
-message as the spec — but if the work is large or the approach is genuinely
-open, say so and suggest `/brief` first rather than guessing at a design.
+If a plan exists and matches the request, state which one you are using and
+continue. If several match, ask which. If none exists, treat the user's message
+as the spec, or suggest `/brief` first if the design is genuinely open.
 
-A plan's **Non-goals** section is binding. Do not quietly expand past it; if
-something outside it turns out to be necessary, say so and ask.
+A plan's **Non-goals** section is binding. Do not quietly expand past it.
 
 ## 2. Ask only what is still open
 
-Far fewer questions than `/brief` — the plan should have settled the design.
-Use `AskUserQuestion` for what it genuinely left open, and nothing else.
-Re-asking a question the plan already answers means you did not read it.
-
-Working with no plan? Then ask properly: scope edges, approach forks, done
-criteria. Same rules as `/brief` step 2.
+Ask only for what the plan genuinely left open. Never re-ask a question the
+plan or the code already answers. If working without a plan, follow `/brief`
+step 2 (design-tree grilling with concrete options).
 
 ## 3. Read the repo's rules before writing code
 
-Read `AGENTS.md` / `CLAUDE.md` and the area guides for the code you are about
-to touch. Repos carry non-negotiables that are expensive to discover late —
-which checkout you are allowed to edit, which files are generated and must
-never be hand-edited, which conventions replace your defaults.
-
-Match the surrounding code. Its naming, its comment density, its idioms.
+Read `AGENTS.md` / `CLAUDE.md` and the area guides for every directory you will
+touch. Check worktree requirements, generated-file rules, configuration rules,
+and PR autonomy rules up front. Match the surrounding code's naming, idioms,
+and module seams.
 
 ## 4. Implement
 
-Work through the plan's steps in order. Where reality contradicts the plan, the
-plan loses — but say so in the final report rather than silently diverging.
+Work through the plan's vertical slices in order. Where reality contradicts the
+plan, reality wins; record the divergence clearly for the report.
 
-Do not commit unless the user asks. The loop below may change the diff several
-times, and committing mid-loop just creates history to clean up.
+Check the repo's pull request doc for when to commit:
 
-## 5. Validate before you spend a review round
+- When the repo's docs say every change goes through a draft PR with published
+  review rounds (such as `mpereira-org`'s `agent_docs/pr_review_process.md`),
+  commit, push, and open the draft PR before running the review loop, and push
+  fixes as new commits between rounds.
+- When the repo has no such doc and the user did not ask to commit, leave the
+  changes uncommitted during the loop so history stays clean.
 
-Run the repo's own checks first — formatter, type checker, scoped tests. The
-plan's **Verification** section should name them; otherwise the agent docs do.
+## 5. Fresh validation before every review round
 
-This is the cheap gate. A Codex round is slow and costs real tokens, and
-findings like "this does not typecheck" are ones your own tooling finds in
-seconds. Never open a review round on code that fails local validation.
+Run the repo's own checks on the exact working tree: formatter, linter, type
+checker, and scoped tests. Never rely on a test result from an earlier edit.
 
-## 6. Loop with the reviewer
+This is the cheap gate. A cross-model review round costs real time and tokens,
+and local tooling catches syntax, lint, and type errors in seconds. Never open
+a review round on code that fails local validation.
 
-Follow the `converge` skill in code mode:
+## 6. Loop with a cross-model reviewer
+
+Follow the `converge` skill in code mode, passing your own provider as
+`--author`:
 
 ```bash
-OUT="$(git rev-parse --show-toplevel)/.claude/converge" && mkdir -p "$OUT"
-~/.claude/skills/converge/bin/codex-review \
+OUT="$(git rev-parse --show-toplevel)/.agents/converge" && mkdir -p "$OUT"
+~/.agents/skills/converge/bin/agent-review \
   --mode code --base origin/main --round 1 \
-  --out "$OUT" --workdir "$PWD"
+  --out "$OUT" --workdir "$PWD" --author <claude|codex|gemini>
 ```
 
-Use the repo's real base branch. Codex reads the diff and the surrounding files
-itself under a read-only sandbox — it cannot edit your work.
+Pass `--reviewer <provider>[:<model>]` and `--effort <level>` if the user
+requested a specific reviewer or model.
 
-Code mode **runs all rounds without checkpointing**, then reports. Interrupt
-early only for a contested finding or a stalemate.
+Code mode runs all rounds without checkpointing, stopping early only for a
+contested finding or a stalemate.
 
-Between rounds: fix what you accept, write `reply-N.md` marking each finding
-`FIXED` or `DISPUTED`, re-run validation, then run the next round. Re-running
-validation matters — a fix made to satisfy Codex can break a test, and finding
-that out in the next review round wastes the round.
+Between rounds: verify every finding against the actual code before accepting
+it, fix what holds up, re-run local validation on the updated tree, write
+`reply-N.md` marking each finding `FIXED` (with commit SHA when committed) or
+`DISPUTED` (with file:line evidence), publish replies if the repo publishes
+rounds, then run the next round.
 
-`converge` owns the stopping rules. The one worth repeating: **do not make a
-change you believe is wrong just to end the loop.** Dispute it, and if Codex
-upholds it and you are still unconvinced, hand it to the user with both
-arguments.
+`converge` owns the stopping rules and the disagreement rule: **never make a
+change you believe is wrong just to end the loop.**
 
-## 7. Report
+## 7. Ship or report
 
-- What was built, against the plan
-- Where you diverged from the plan and why
-- Validation output — actual results. If something fails, say so plainly and
-  show it. Never report done on a red test.
-- Findings fixed across rounds, and anything contested and still open
-- What you deliberately left as `minor`/`nit`
+Follow the repo's docs first and the user's request second:
 
-Then stop. Committing, pushing, and opening a PR are the user's call.
+- If the repo's `AGENTS.md` / PR process doc defines an autonomous flow
+  (shaping commits, updating the PR body, running `make pr_mark_ready`, watching
+  checks, merging or waiting for `approved-by-human`, rolling out), execute
+  those steps without asking and report the final state.
+- Otherwise, stop after the loop and report:
+  - What was built against the plan and any divergences
+  - Exact validation commands and actual results (never claim green on a failed check)
+  - Reviewer(s) and model(s) used, findings fixed, contested items, and unfixed `minor`/`nit` items

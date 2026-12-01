@@ -437,6 +437,12 @@
     - role: claude
       tags: [desktop-applications, configuration, brew-cask-pkg, claude]
 
+    - role: codex
+      tags: [cli-applications, brew-cask-pkg, codex]
+
+    - role: antigravity-cli
+      tags: [cli-applications, brew-cask-pkg, antigravity-cli]
+
     - role: skills
       tags: [agent-skills, skills]
 
