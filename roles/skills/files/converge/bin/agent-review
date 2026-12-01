@@ -22,11 +22,21 @@ or out of usage/credits, agent-review automatically falls back to the next
 provider in the fallback chain (unless `--no-fallback` is set). On a mid-loop
 fallback (Round 2+), the fallback reviewer receives the previous round's
 findings alongside the author's reply so review continuity is preserved.
+
+Code mode reviews a commit. It refuses to start while tracked files differ
+from HEAD, because the reviewer reads the working tree and an approval would
+then cover content no commit holds. It records HEAD as `meta.commit`, which
+publish-review sends to GitHub as the review's commit, and it rejects the round
+when HEAD or a tracked file changes while the reviewer runs. Untracked files do
+not count: no commit holds them, the reviewer is pointed at the commit's diff,
+and the loop writes its own artifacts as untracked files.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -36,6 +46,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = SKILL_DIR / "schema" / "review.json"
@@ -239,12 +250,7 @@ def is_fallback_error(text: str) -> bool:
 
 def find_binary(provider: str) -> str:
     if provider == "codex":
-        for candidate in (
-            shutil.which("codex"),
-            "/opt/homebrew/bin/codex",
-            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-            "/Applications/ChatGPT.app/Contents/Resources/codex",
-        ):
+        for candidate in (shutil.which("codex"), "/opt/homebrew/bin/codex"):
             if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
                 return candidate
         raise ProviderUnavailableError("codex binary not found on PATH or standard locations")
@@ -273,6 +279,7 @@ def build_prompt(
     reply_file: Path | None,
     lens: str,
     prior_round_file: Path | None = None,
+    commit: str | None = None,
 ) -> str:
     parts = [
         "You are the reviewing agent in an automated convergence loop. Another coding agent "
@@ -306,14 +313,13 @@ def build_prompt(
             "----- END PLAN -----\n"
         )
     else:
-        assert base_ref is not None
+        assert base_ref is not None and commit is not None
         parts.append(
-            "\nReview the code changes on this branch. Get the diff yourself:\n\n"
-            f"    git diff {base_ref}...HEAD\n"
-            "    git status --short\n"
-            "    git diff\n\n"
-            "That last pair covers uncommitted work, which is usually where the current "
-            "round lives. Read surrounding files for context; the diff alone is not enough "
+            f"\nReview the code changes on this branch as of commit {commit}. "
+            "Get the diff yourself:\n\n"
+            f"    git diff {base_ref}...{commit}\n\n"
+            "The tracked files in the working tree match that commit, so you can read them "
+            "directly. Read surrounding files for context; the diff alone is not enough "
             "to judge correctness. Anchor every finding to a file and line where you can.\n"
         )
 
@@ -466,7 +472,7 @@ def run_codex(
     log_path: Path,
 ) -> tuple[dict[str, object], str | None, str | None]:
     binary = find_binary("codex")
-    with tempfile.NamedTemporaryFile(prefix="codex-review-", suffix=".json", delete=False) as tf:
+    with tempfile.NamedTemporaryFile(prefix="agent-review-codex-", suffix=".json", delete=False) as tf:
         raw_path = Path(tf.name)
     try:
         common = [
@@ -648,6 +654,44 @@ def result_file(out_dir: Path, round_num: int, tag: str | None, output_file: Pat
     return out_dir / f"round-{round_num}.json"
 
 
+def git_output(workdir: str, *args: str) -> str:
+    # --no-optional-locks keeps git status from rewriting the index, which a
+    # read-only sandbox refuses and which another checkout may be writing.
+    proc = subprocess.run(
+        ["git", "--no-optional-locks", "-C", workdir, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed in {workdir}: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def ref_exists(workdir: str, ref: str) -> bool:
+    try:
+        git_output(workdir, "rev-parse", "--verify", "--quiet", ref)
+    except RuntimeError:
+        return False
+    return True
+
+
+def checkout_state(workdir: str) -> tuple[str, str]:
+    """HEAD's SHA and the status lines of tracked files that differ from it."""
+    head = git_output(workdir, "rev-parse", "HEAD").strip()
+    changes = git_output(workdir, "status", "--porcelain", "--untracked-files=no").rstrip("\n")
+    return head, changes
+
+
+def checkout_drift(before: tuple[str, str], after: tuple[str, str]) -> str | None:
+    """Describe how the checkout changed between two checkout_state calls."""
+    if before[0] != after[0]:
+        return f"HEAD moved from {before[0]} to {after[0]}"
+    if before[1] != after[1]:
+        return f"tracked files changed:\n{after[1]}"
+    return None
+
+
 class SelfTest(unittest.TestCase):
     def test_parse_reviewer_spec(self) -> None:
         self.assertEqual(parse_reviewer_spec("codex"), ("codex", None))
@@ -749,6 +793,88 @@ class SelfTest(unittest.TestCase):
         self.assertFalse(needs_prior_round_handoff(2, "sess-codex", "sess-codex"))
         self.assertTrue(needs_prior_round_handoff(3, "sess-codex", "sess-gemini"))
 
+    def test_checkout_drift(self) -> None:
+        clean = ("a" * 40, "")
+        self.assertIsNone(checkout_drift(clean, clean))
+        self.assertIn("HEAD moved", checkout_drift(clean, ("b" * 40, "")) or "")
+        self.assertIn("tracked files changed", checkout_drift(clean, ("a" * 40, " M a.py")) or "")
+
+    # The tests below drive main() with git, the reviewer CLI and every file
+    # write replaced, so they pass in a read-only sandbox.
+    COMMIT_A = "a" * 40
+    COMMIT_B = "b" * 40
+    APPROVAL = {"verdict": "approve", "summary": "Fine.", "findings": []}
+
+    def run_main(
+        self, argv: list[str], states: list[tuple[str, str]]
+    ) -> tuple[int, mock.MagicMock, mock.MagicMock, mock.MagicMock, str]:
+        runner = mock.MagicMock(return_value=(dict(self.APPROVAL), "sess-1", "gpt-test"))
+        state = mock.MagicMock(side_effect=states)
+        stderr = io.StringIO()
+        out_dir = str(Path(tempfile.gettempdir()) / "agent-review-self-test")
+        common = ["--round", "1", "--out", out_dir, "--reviewer", "codex", "--no-fallback",
+                  "--config", str(Path(out_dir) / "absent.json")]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(RUNNERS, {"codex": runner}))
+            stack.enter_context(mock.patch(f"{__name__}.checkout_state", state))
+            stack.enter_context(mock.patch(f"{__name__}.ref_exists", return_value=True))
+            stack.enter_context(mock.patch.object(Path, "mkdir"))
+            write_text = stack.enter_context(mock.patch.object(Path, "write_text"))
+            stack.enter_context(contextlib.redirect_stderr(stderr))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            code = main([*argv, *common])
+        return code, runner, state, write_text, stderr.getvalue()
+
+    def written_round(self, write_text: mock.MagicMock) -> dict[str, object]:
+        payloads = [c.args[0] for c in write_text.call_args_list if c.args[0].lstrip().startswith("{")]
+        self.assertEqual(len(payloads), 1)
+        return json.loads(payloads[0])
+
+    def test_code_round_records_reviewed_commit(self) -> None:
+        clean = (self.COMMIT_A, "")
+        code, runner, _, write_text, _ = self.run_main(
+            ["--mode", "code", "--base", "main"], [clean, clean]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(f"git diff main...{self.COMMIT_A}", runner.call_args.kwargs["prompt"])
+        self.assertEqual(self.written_round(write_text)["meta"]["commit"], self.COMMIT_A)
+
+    def test_refuses_uncommitted_tracked_changes(self) -> None:
+        code, runner, _, write_text, err = self.run_main(
+            ["--mode", "code", "--base", "main"], [(self.COMMIT_A, " M a.py")]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("uncommitted changes", err)
+        runner.assert_not_called()
+        write_text.assert_not_called()
+
+    def test_rejects_round_when_head_moves(self) -> None:
+        code, runner, _, write_text, err = self.run_main(
+            ["--mode", "code", "--base", "main"],
+            [(self.COMMIT_A, ""), (self.COMMIT_B, "")],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("HEAD moved", err)
+        runner.assert_called_once()
+        write_text.assert_not_called()
+
+    def test_rejects_round_when_tracked_files_change(self) -> None:
+        code, _, _, write_text, err = self.run_main(
+            ["--mode", "code", "--base", "main"],
+            [(self.COMMIT_A, ""), (self.COMMIT_A, " M a.py")],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("tracked files changed", err)
+        write_text.assert_not_called()
+
+    def test_plan_round_has_no_commit(self) -> None:
+        code, _, state, write_text, _ = self.run_main(
+            ["--mode", "plan", "--input", str(SKILL_DIR / "SKILL.md")], []
+        )
+        self.assertEqual(code, 0)
+        state.assert_not_called()
+        self.assertIsNone(self.written_round(write_text)["meta"]["commit"])
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run one round of cross-model review.")
@@ -781,20 +907,32 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--mode, --round, and --out are required")
     if args.round_num < 1:
         ap.error("--round must be >= 1")
+    reviewed_state: tuple[str, str] | None = None
     if args.mode == "plan":
         if not args.input or not args.input.is_file():
             ap.error(f"--mode plan requires an existing --input file, got: {args.input}")
     else:
         if not args.base:
             ap.error("--mode code requires --base")
-        check = subprocess.run(
-            ["git", "-C", args.workdir, "rev-parse", "--verify", "--quiet", args.base],
-            capture_output=True,
-            check=False,
-        )
-        if check.returncode != 0:
+        if not ref_exists(args.workdir, args.base):
             print(f"base ref not found in {args.workdir}: {args.base}", file=sys.stderr)
             return 1
+        try:
+            reviewed_state = checkout_state(args.workdir)
+        except RuntimeError as error:
+            print(error, file=sys.stderr)
+            return 1
+        if reviewed_state[1]:
+            print(
+                f"refusing to start: tracked files in {args.workdir} have uncommitted changes:\n"
+                f"{reviewed_state[1]}\n"
+                "The reviewer reads the working tree, so its verdict would cover content no "
+                "commit holds. Commit the changes (and push them when the round goes to a "
+                "pull request), then run the round again.",
+                file=sys.stderr,
+            )
+            return 1
+    reviewed_commit = reviewed_state[0] if reviewed_state else None
     if args.reply and not args.reply.is_file():
         print(f"reply file not found: {args.reply}", file=sys.stderr)
         return 1
@@ -838,6 +976,7 @@ def main(argv: list[str] | None = None) -> int:
             reply_file=args.reply,
             lens=args.lens,
             prior_round_file=handoff_prior,
+            commit=reviewed_commit,
         )
         log_suffix = f"-{args.tag}" if args.tag else ""
         log_path = args.out / f"round-{args.round_num}{log_suffix}-{provider}.log"
@@ -855,6 +994,21 @@ def main(argv: list[str] | None = None) -> int:
             failed_providers.append(provider)
             continue
 
+        if reviewed_state is not None:
+            try:
+                drift = checkout_drift(reviewed_state, checkout_state(args.workdir))
+            except RuntimeError as error:
+                drift = str(error)
+            if drift:
+                print(
+                    f"rejecting round {args.round_num}: {drift}\n"
+                    f"The {provider} reviewer may have read content other than commit "
+                    f"{reviewed_commit}, so nothing was written. Leave the checkout alone "
+                    "while a round runs, then run the round again.",
+                    file=sys.stderr,
+                )
+                return 1
+
         if new_session_id:
             sess_path.write_text(new_session_id + "\n", encoding="utf-8")
 
@@ -865,6 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
             "lens": args.lens,
             "session_id": new_session_id,
             "fallback_from": failed_providers[0] if failed_providers else None,
+            "commit": reviewed_commit,
         }
         out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         latest_round_pointer(args.out, args.tag).write_text(

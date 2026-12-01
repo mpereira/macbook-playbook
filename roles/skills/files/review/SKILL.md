@@ -19,7 +19,14 @@ From the arguments:
 - A git ref -> code mode with that ref as `--base`.
 - Nothing -> code mode against the repo's main branch named in `AGENTS.md`, or
   `git symbolic-ref refs/remotes/origin/HEAD`. Confirm the diff is non-empty
-  (`git diff <base>...HEAD --stat`, `git status --short`).
+  (`git diff <base>...HEAD --stat`).
+
+Code mode reviews the commit at `HEAD`, and `agent-review` refuses to start
+while tracked files have uncommitted changes, because the reviewer would read
+content no commit holds (see `converge`, "Code rounds review a commit"). If
+`git status --short --untracked-files=no` shows changes, they have to be
+committed first: in Fix stance commit them on the branch yourself; in Report
+stance ask the user before committing their work.
 
 When the branch has an open PR (`gh pr view --json number,isDraft`), note its
 number for step 4. Reviewing a PR that is not checked out is out of scope; ask
@@ -47,12 +54,13 @@ marked ready, the stance for a branch with a PR is **Fix**, with no question.
   finding against the code, fix accepted ones between rounds, dispute wrong
   ones, and run fresh validation before round 1 and after every round of fixes.
 - **Report** ("what does Codex/Gemini/Claude think", "review this", default for
-  the user's own uncommitted changes): edit nothing. Run round 1, verify each
-  finding against the code, then run round 2 disputing false positives. Cap at
-  two rounds; deliver what survives.
+  the user's own changes): edit nothing. Run round 1, verify each finding
+  against the code, then run round 2 disputing false positives. Cap at two
+  rounds; deliver what survives.
 
-In Fix stance on uncommitted work you did not write, never revert or rewrite
-beyond what accepted findings require, and list every file you touched.
+In Fix stance on work you did not write, never revert or rewrite beyond what
+accepted findings require, and list every file you touched. Commit each round's
+fixes before the next round.
 
 ## 4. Run the loop
 
@@ -84,8 +92,11 @@ a stalemate.
 - Deliberately unaddressed `minor`/`nit` items
 - Path to the round files
 
-Whether to commit, push, and publish follows the repo's docs first and the
-user's request second. When the repo's PR doc says the review runs on the PR,
-do all three without asking: publish each round with `publish-review`
-(`--new-only` from round 2 on), commit and push fixes as new commits, and post
-replies with `publish-reply --author "<Your Harness> (<Your Model>)"`.
+Whether to push and publish follows the repo's docs first and the user's
+request second. When the repo's PR doc says the review runs on the PR, do both
+without asking: push before each round, publish each round with
+`publish-review` (`--new-only` from round 2 on), commit and push fixes as new
+commits, and post replies with
+`publish-reply --author "<Your Harness> (<Your Model>)"`. `publish-review`
+posts the review on the commit the round reviewed and refuses one the PR does
+not contain.

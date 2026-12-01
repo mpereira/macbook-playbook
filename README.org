@@ -375,7 +375,9 @@ TODO:
 **** Agent skills
      Managed by the =skills= role. The canonical copy of every skill lives under
      =~/.agents/skills= (which Codex reads natively) and is symlinked into
-     =~/.claude/skills= for Claude Code. No =~/.codex/skills= symlinks are
+     =~/.claude/skills=, the only directory where Claude Code finds personal
+     skills. Everything else, such as the commands the skills run, uses the
+     =~/.agents/skills= paths. No =~/.codex/skills= symlinks are
      created, since that would double-list each skill in Codex. Codex's own
      =.system= and =codex-primary-runtime= directories are left untouched.
 
@@ -728,9 +730,10 @@ TODO:
      =git add=, because the sandbox lets a session write the index only of
      the worktree the desktop app made for it,
      =docker=, because the sandbox blocks the Docker socket, =codex exec=,
-     =agy=, and =claude -p=, because macOS won't nest sandboxes (the =codex=
-     and =antigravity-cli= roles install the Homebrew casks), and a few others
-     the sandbox breaks. =claude_sandbox_extra_excluded_commands= adds commands
+     because macOS won't start Codex's own sandbox inside it (the =codex= role
+     installs the Codex CLI), the converge skill's =agent-review=, because the
+     reviewer CLIs it starts write their sessions under the home directory, and
+     a few others the sandbox breaks. =claude_sandbox_extra_excluded_commands= adds commands
      for your own projects, such as database tasks that can't reach a database
      from inside the sandbox. Set it in the private vars file described under
      "Secrets". Git hooks run with them, and Claude can
