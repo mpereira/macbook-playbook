@@ -30,12 +30,19 @@ publish-review sends to GitHub as the review's commit, and it rejects the round
 when HEAD or a tracked file changes while the reviewer runs. Untracked files do
 not count: no commit holds them, the reviewer is pointed at the commit's diff,
 and the loop writes its own artifacts as untracked files.
+
+Codex and Claude run `git diff` themselves. The Gemini reviewer gets the diff
+in its prompt, because agy runs shell commands in a terminal sandbox that reads
+nothing outside the workspace, and a linked worktree keeps its git directory in
+the main checkout. There git fails with "gitfile does not point to a valid
+repository".
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import io
 import json
 import os
@@ -113,6 +120,18 @@ LENS_INSTRUCTIONS = {
         "and places where a simpler shape achieves the same goal with less surface area.\n"
     ),
 }
+
+# Reviewers whose shell cannot run git in the checkout, so agent-review reads the
+# diff and puts it in their prompt.
+DIFF_IN_PROMPT_PROVIDERS = frozenset({"gemini"})
+
+# Session-only agy settings, passed with --settings and never saved. Headless agy
+# cannot ask for approval: it denies the command and cancels the turn, which
+# leaves an empty response. proceed-in-sandbox runs a command without asking as
+# long as it stays in the terminal sandbox, which has no network and writes only
+# inside the workspace. A file edit through agy's edit tool still needs approval,
+# and main() rejects a round whose tracked files changed.
+AGY_SETTINGS = {"toolPermission": "proceed-in-sandbox"}
 
 REQUIRED_FINDING_KEYS = (
     "id",
@@ -280,6 +299,7 @@ def build_prompt(
     lens: str,
     prior_round_file: Path | None = None,
     commit: str | None = None,
+    diff_text: str | None = None,
 ) -> str:
     parts = [
         "You are the reviewing agent in an automated convergence loop. Another coding agent "
@@ -314,14 +334,29 @@ def build_prompt(
         )
     else:
         assert base_ref is not None and commit is not None
-        parts.append(
-            f"\nReview the code changes on this branch as of commit {commit}. "
-            "Get the diff yourself:\n\n"
-            f"    git diff {base_ref}...{commit}\n\n"
+        context = (
             "The tracked files in the working tree match that commit, so you can read them "
             "directly. Read surrounding files for context; the diff alone is not enough "
             "to judge correctness. Anchor every finding to a file and line where you can.\n"
         )
+        if diff_text is None:
+            parts.append(
+                f"\nReview the code changes on this branch as of commit {commit}. "
+                "Get the diff yourself:\n\n"
+                f"    git diff {base_ref}...{commit}\n\n"
+                f"{context}"
+            )
+        else:
+            parts.append(
+                f"\nReview the code changes on this branch as of commit {commit}. "
+                f"The output of `git diff {base_ref}...{commit}` is below. Your shell runs in "
+                "a sandbox that cannot read this checkout's git directory, so git commands "
+                "fail here. Read and search files with your file tools, not the shell.\n\n"
+                f"{context}\n"
+                "----- BEGIN DIFF -----\n"
+                f"{diff_text.rstrip(chr(10))}\n"
+                "----- END DIFF -----\n"
+            )
 
     if prior_round_file is not None and prior_round_file.is_file():
         prior_text = prior_round_file.read_text(encoding="utf-8")
@@ -579,6 +614,21 @@ def run_claude(
     return payload, (str(new_session_id) if new_session_id else session_id), resolved_model
 
 
+def agy_denied_actions(envelope: dict[str, object]) -> list[str]:
+    """The tool calls agy's JSON envelope reports as denied, as `Name (action)`."""
+    denied = envelope.get("denied_actions")
+    if not isinstance(denied, list):
+        return []
+    names: list[str] = []
+    for entry in denied:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("display_name") or "unnamed tool"
+        action = entry.get("action")
+        names.append(f"{name} ({action})" if action else str(name))
+    return names
+
+
 def run_gemini(
     *,
     prompt: str,
@@ -599,6 +649,8 @@ def run_gemini(
         "json",
         "--json-schema",
         str(SCHEMA_PATH),
+        "--settings",
+        json.dumps(AGY_SETTINGS),
     ]
     if model:
         cmd += ["--model", model]
@@ -608,7 +660,19 @@ def run_gemini(
         cmd += ["--conversation", session_id]
     cmd += ["-p", prompt]
 
-    proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, check=False)
+    # agy takes the prompt as an argument, and the prompt holds the diff. An
+    # argument cannot hold a NUL byte, which a diff has when git takes a file
+    # with one for text, and the whole command line has a size limit.
+    if "\x00" in prompt:
+        raise ProviderUnavailableError("agy cannot take a prompt with a NUL byte on its command line")
+    try:
+        proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, check=False)
+    except OSError as error:
+        if error.errno != errno.E2BIG:
+            raise
+        raise ProviderUnavailableError(
+            f"agy cannot take a {len(prompt.encode('utf-8'))}-byte prompt on its command line"
+        ) from error
     combined = proc.stdout + ("\n" + proc.stderr if proc.stderr else "")
     log_path.write_text(combined, encoding="utf-8")
 
@@ -627,6 +691,12 @@ def run_gemini(
 
     response_text = envelope.get("response")
     if not isinstance(response_text, str) or not response_text.strip():
+        denied = agy_denied_actions(envelope)
+        if denied:
+            raise RuntimeError(
+                "agy produced empty response: headless mode denied "
+                f"{', '.join(denied)} and cancelled the turn; see {log_path}"
+            )
         raise RuntimeError(f"agy produced empty response; see {log_path}")
 
     payload = validate_review_payload(extract_json_object(response_text))
@@ -657,10 +727,12 @@ def result_file(out_dir: Path, round_num: int, tag: str | None, output_file: Pat
 def git_output(workdir: str, *args: str) -> str:
     # --no-optional-locks keeps git status from rewriting the index, which a
     # read-only sandbox refuses and which another checkout may be writing.
+    # A diff holds the bytes of the files it changes, which need not be UTF-8.
     proc = subprocess.run(
         ["git", "--no-optional-locks", "-C", workdir, *args],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0:
@@ -793,6 +865,14 @@ class SelfTest(unittest.TestCase):
         self.assertFalse(needs_prior_round_handoff(2, "sess-codex", "sess-codex"))
         self.assertTrue(needs_prior_round_handoff(3, "sess-codex", "sess-gemini"))
 
+    def test_git_output_survives_bytes_that_are_not_utf8(self) -> None:
+        proc = subprocess.CompletedProcess(["git"], 0, "caf\ufffd\n", "")
+        with mock.patch.object(subprocess, "run", return_value=proc) as run:
+            self.assertEqual(git_output("/checkout", "diff"), "caf\ufffd\n")
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        self.assertEqual(run.call_args.kwargs["errors"], "replace")
+        self.assertNotIn("text", run.call_args.kwargs)
+
     def test_checkout_drift(self) -> None:
         clean = ("a" * 40, "")
         self.assertIsNone(checkout_drift(clean, clean))
@@ -805,18 +885,22 @@ class SelfTest(unittest.TestCase):
     COMMIT_B = "b" * 40
     APPROVAL = {"verdict": "approve", "summary": "Fine.", "findings": []}
 
+    DIFF = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+
     def run_main(
-        self, argv: list[str], states: list[tuple[str, str]]
+        self, argv: list[str], states: list[tuple[str, str]], reviewer: str = "codex"
     ) -> tuple[int, mock.MagicMock, mock.MagicMock, mock.MagicMock, str]:
         runner = mock.MagicMock(return_value=(dict(self.APPROVAL), "sess-1", "gpt-test"))
         state = mock.MagicMock(side_effect=states)
+        self.git = mock.MagicMock(return_value=self.DIFF)
         stderr = io.StringIO()
         out_dir = str(Path(tempfile.gettempdir()) / "agent-review-self-test")
-        common = ["--round", "1", "--out", out_dir, "--reviewer", "codex", "--no-fallback",
+        common = ["--round", "1", "--out", out_dir, "--reviewer", reviewer, "--no-fallback",
                   "--config", str(Path(out_dir) / "absent.json")]
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(RUNNERS, {"codex": runner}))
+            stack.enter_context(mock.patch.dict(RUNNERS, {reviewer: runner}))
             stack.enter_context(mock.patch(f"{__name__}.checkout_state", state))
+            stack.enter_context(mock.patch(f"{__name__}.git_output", self.git))
             stack.enter_context(mock.patch(f"{__name__}.ref_exists", return_value=True))
             stack.enter_context(mock.patch.object(Path, "mkdir"))
             write_text = stack.enter_context(mock.patch.object(Path, "write_text"))
@@ -836,8 +920,112 @@ class SelfTest(unittest.TestCase):
             ["--mode", "code", "--base", "main"], [clean, clean]
         )
         self.assertEqual(code, 0)
-        self.assertIn(f"git diff main...{self.COMMIT_A}", runner.call_args.kwargs["prompt"])
+        prompt = runner.call_args.kwargs["prompt"]
+        self.assertIn(f"Get the diff yourself:\n\n    git diff main...{self.COMMIT_A}", prompt)
+        self.assertNotIn("BEGIN DIFF", prompt)
+        self.git.assert_not_called()
         self.assertEqual(self.written_round(write_text)["meta"]["commit"], self.COMMIT_A)
+
+    def test_gemini_code_round_gets_the_diff_in_its_prompt(self) -> None:
+        clean = (self.COMMIT_A, "")
+        code, runner, _, write_text, _ = self.run_main(
+            ["--mode", "code", "--base", "main", "--workdir", "/checkout"],
+            [clean, clean],
+            reviewer="gemini",
+        )
+        self.assertEqual(code, 0)
+        self.git.assert_called_once_with(
+            "/checkout", "diff", "--no-ext-diff", "--no-color", f"main...{self.COMMIT_A}"
+        )
+        prompt = runner.call_args.kwargs["prompt"]
+        self.assertIn(f"----- BEGIN DIFF -----\n{self.DIFF}----- END DIFF -----", prompt)
+        self.assertNotIn("Get the diff yourself", prompt)
+        self.assertEqual(self.written_round(write_text)["meta"]["commit"], self.COMMIT_A)
+
+    def test_gemini_round_fails_when_the_diff_cannot_be_read(self) -> None:
+        clean = (self.COMMIT_A, "")
+        runner = mock.MagicMock()
+        with (
+            mock.patch.dict(RUNNERS, {"gemini": runner}),
+            mock.patch(f"{__name__}.checkout_state", return_value=clean),
+            mock.patch(f"{__name__}.ref_exists", return_value=True),
+            mock.patch(f"{__name__}.git_output", side_effect=RuntimeError("git diff failed")),
+            mock.patch.object(Path, "mkdir"),
+            mock.patch.object(Path, "write_text") as write_text,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            code = main(["--mode", "code", "--base", "main", "--round", "1", "--out", "/out",
+                         "--reviewer", "gemini", "--no-fallback", "--config", "/out/absent.json"])
+        self.assertEqual(code, 1)
+        self.assertIn("git diff failed", stderr.getvalue())
+        runner.assert_not_called()
+        write_text.assert_not_called()
+
+    # The tests below run run_gemini with agy and the log write replaced.
+    def run_agy(
+        self, *, stdout: str = "", stderr: str = "", returncode: int = 0,
+        error: OSError | None = None, prompt: str = "review this",
+    ) -> tuple[object, mock.MagicMock]:
+        proc = subprocess.CompletedProcess(["agy"], returncode, stdout, stderr)
+        with (
+            mock.patch(f"{__name__}.find_binary", return_value="/bin/agy"),
+            mock.patch.object(Path, "write_text"),
+            mock.patch.object(subprocess, "run", side_effect=error, return_value=proc) as run,
+        ):
+            try:
+                result: object = run_gemini(
+                    prompt=prompt, workdir="/checkout", model="gemini-test",
+                    effort=None, session_id=None, log_path=Path("/out/round-1-gemini.log"),
+                )
+            except RuntimeError as raised:
+                result = raised
+        return result, run
+
+    def test_agy_runs_commands_in_its_sandbox_without_asking(self) -> None:
+        envelope = {
+            "status": "SUCCESS",
+            "response": json.dumps(self.APPROVAL),
+            "conversation_id": "conv-1",
+        }
+        result, run = self.run_agy(stdout=json.dumps(envelope))
+        self.assertEqual(result, (self.APPROVAL, "conv-1", "gemini-test"))
+        cmd = run.call_args.args[0]
+        self.assertIn("--sandbox", cmd)
+        self.assertEqual(
+            json.loads(cmd[cmd.index("--settings") + 1]),
+            {"toolPermission": "proceed-in-sandbox"},
+        )
+        self.assertEqual(cmd[-2:], ["-p", "review this"])
+        self.assertEqual(run.call_args.kwargs["cwd"], "/checkout")
+
+    def test_agy_empty_response_names_the_denied_tool(self) -> None:
+        envelope = {
+            "status": "SUCCESS",
+            "response": "",
+            "denied_actions": [{"action": "command", "display_name": "Bash"}],
+        }
+        result, _ = self.run_agy(stdout=json.dumps(envelope))
+        self.assertIsInstance(result, RuntimeError)
+        self.assertNotIsInstance(result, ProviderUnavailableError)
+        self.assertIn("headless mode denied Bash (command)", str(result))
+        self.assertIn("/out/round-1-gemini.log", str(result))
+
+        result, _ = self.run_agy(stdout=json.dumps({"status": "SUCCESS", "response": ""}))
+        self.assertEqual(str(result), "agy produced empty response; see /out/round-1-gemini.log")
+
+    def test_agy_failures_that_fall_back(self) -> None:
+        result, _ = self.run_agy(stderr="HTTP 429 Too Many Requests", returncode=3)
+        self.assertIsInstance(result, ProviderUnavailableError)
+        result, _ = self.run_agy(error=OSError(errno.E2BIG, "Argument list too long"))
+        self.assertIsInstance(result, ProviderUnavailableError)
+        self.assertIn("11-byte prompt", str(result))
+        result, run = self.run_agy(prompt="a\x00b")
+        self.assertIsInstance(result, ProviderUnavailableError)
+        self.assertIn("NUL byte", str(result))
+        run.assert_not_called()
+        result, _ = self.run_agy(stderr="--settings: unknown setting", returncode=1)
+        self.assertNotIsInstance(result, ProviderUnavailableError)
+        self.assertIn("agy exited 1", str(result))
 
     def test_refuses_uncommitted_tracked_changes(self) -> None:
         code, runner, _, write_text, err = self.run_main(
@@ -953,7 +1141,20 @@ def main(argv: list[str] | None = None) -> int:
 
     prior_sid = read_prior_session_id(prior_path)
     failed_providers: list[str] = []
+    diff_text: str | None = None
     for provider, explicit_model in candidates:
+        if reviewed_commit and provider in DIFF_IN_PROMPT_PROVIDERS and diff_text is None:
+            try:
+                diff_text = git_output(
+                    args.workdir,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-color",
+                    f"{args.base}...{reviewed_commit}",
+                )
+            except RuntimeError as error:
+                print(error, file=sys.stderr)
+                return 1
         model, effort = resolve_provider_settings(provider, explicit_model, args.effort, config)
         sess_path = session_file(args.out, provider, args.tag)
         existing_session = (
@@ -977,6 +1178,7 @@ def main(argv: list[str] | None = None) -> int:
             lens=args.lens,
             prior_round_file=handoff_prior,
             commit=reviewed_commit,
+            diff_text=diff_text if provider in DIFF_IN_PROMPT_PROVIDERS else None,
         )
         log_suffix = f"-{args.tag}" if args.tag else ""
         log_path = args.out / f"round-{args.round_num}{log_suffix}-{provider}.log"
