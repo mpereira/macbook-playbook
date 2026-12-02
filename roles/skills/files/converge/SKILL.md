@@ -159,6 +159,11 @@ Stop and report when any of these holds:
 3. **Cap:** four rounds.
 4. **Contested twice:** surface the contested finding to the user.
 
+"Converged" ends the loop, not the task. When the repo's `AGENTS.md` or PR
+process doc says what follows an approved review (shaping the commits,
+finishing the PR body, marking the PR ready), take those steps without asking
+before you report, and shape the commits before the ready mark.
+
 ## Checkpointing
 
 - **plan mode:** pause after each round and show the user the findings and your
