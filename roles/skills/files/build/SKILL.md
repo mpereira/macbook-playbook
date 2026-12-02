@@ -101,7 +101,8 @@ Follow the repo's docs first and the user's request second:
 - If the repo's `AGENTS.md` / PR process doc defines an autonomous flow
   (shaping commits, updating the PR body, running `make pr_mark_ready`, watching
   checks, merging or waiting for `approved-by-human`, rolling out), execute
-  those steps without asking and report the final state.
+  those steps in the doc's order without asking and report the final state.
+  Shape the commits before you mark the PR ready.
 - Otherwise, stop after the loop and report:
   - What was built against the plan and any divergences
   - Exact validation commands and actual results (never claim green on a failed check)

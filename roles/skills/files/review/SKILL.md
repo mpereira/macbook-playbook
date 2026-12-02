@@ -9,7 +9,7 @@ An entry point into the `converge` loop for work this session did not author:
 changes the user wrote, a branch from an earlier session, or a document that
 never went through `/brief`. You orient, then run the loop.
 
-Order: **target -> orient -> stance -> loop -> report**.
+Order: **target -> orient -> stance -> loop -> finish -> report**.
 
 ## 1. Pick the target
 
@@ -83,7 +83,19 @@ Checkpointing follows `converge`: plan mode pauses after each round; code mode
 runs its rounds and reports, interrupting early only for a contested finding or
 a stalemate.
 
-## 5. Report
+## 5. Finish what the repo's process asks
+
+An approval ends the loop. It does not end the task. In Fix stance on a branch
+with a PR, when the repo's `AGENTS.md` or PR process doc says what follows an
+approved review (shaping the commits, finishing the PR body, marking the PR
+ready, watching the checks, merging or waiting for human approval), take those
+steps in the doc's order without asking, then report. Shape the commits before
+you mark the PR ready. Stop early only where the doc says the next step is the
+user's.
+
+In Report stance, or in a repo with no such process, go straight to the report.
+
+## 6. Report
 
 - Reviewer(s) and model(s) used (including any automatic fallback)
 - Verdict and standing findings with `file:line` and status (fixed, disputed,
@@ -91,6 +103,7 @@ a stalemate.
 - In Fix stance: files changed and actual fresh validation results
 - Deliberately unaddressed `minor`/`nit` items
 - Path to the round files
+- The steps of section 5 you took, and the state the PR is in now
 
 Whether to push and publish follows the repo's docs first and the user's
 request second. When the repo's PR doc says the review runs on the PR, do both
