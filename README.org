@@ -884,8 +884,12 @@ TODO:
      make provision ARGS='--tags touch-id-secret'
      #+end_src
 
-     The role installs into =/usr/local/bin= and needs =age-plugin-se=, whose
-     Homebrew formula requires macOS 26 on Apple silicon.
+     The role installs into =/usr/local/bin=. New entries need age 1.4 and
+     age-plugin-se 0.3 or later on a Mac with Secure Enclave ML-KEM support.
+     Existing P-256 entries stay readable. To migrate one, first verify its
+     independent recovery copy, then store the same value with =put --force=.
+     A successful write produces one =mlkem768p256tagv2= stanza and verifies
+     that Touch ID can decrypt it. Earlier backups retain their old encryption.
      =touch_id_secret_idle_timeout_seconds= in the role's defaults sets the
      timeout. Commands that need a secret only need to know this:
 
@@ -1093,9 +1097,9 @@ TODO:
       "Wrapped" means encrypted with another key. The plain private key exists
       only inside the enclave, and everything outside it handles the wrapped copy:
 
-      1. The enclave generates a P-256 private key inside itself, and hands out
-         the wrapped copy and the public key. The copy goes in =identity.txt=, and
-         the public key is the =age1se1...= recipient.
+      1. The enclave generates P-256 and ML-KEM-768 keys. Their wrapped
+         representations go in =identity.txt=. The public keys form one
+         =age1tagpq1...= recipient.
       2. To use the key, =age-plugin-se= loads the wrapped copy and asks for the
          key operation. After Touch ID, the enclave does the operation and returns
          only the result.
@@ -1110,12 +1114,13 @@ TODO:
       # created: <time>
       # access control: any biometry
       # public key: age1se1...
+      # public key (post-quantum): age1tagpq1...
       AGE-PLUGIN-SE-1...
       #+end_example
 
       The last line is the wrapped copy, Bech32-encoded. Its prefix tells age which
-      plugin to start, and age doesn't look inside it. The public key comment is
-      only for people: =age-plugin-se recipients= skips comments, and gets the
+      plugin to start, and age doesn't look inside it. The public key comments are
+      only for people: =age-plugin-se recipients --pq= skips comments, and gets the
       public key by loading the wrapped copy.
 
       Loading passes those bytes to =PrivateKey(dataRepresentation:)=, which gives
@@ -1144,13 +1149,12 @@ TODO:
       | Private key    | The enclave's hardware key    | =identity.txt=          | Only this Mac's enclave     |
       | age's file key | The enclave key's public half | =keychain-password.age= | The enclave, after Touch ID |
 
-      That file key is how age uses the plugin. The identity and recipient strings
-      name the plugin, so age starts =age-plugin-se= as a child process and talks
-      to it over pipes.
+      age can encrypt to this hybrid recipient directly. When decrypting, age
+      reads the identity prefix and starts =age-plugin-se= over pipes.
 
       - Encrypting needs no Touch ID, because it only uses the public key. age
-        makes a random file key and encrypts the data with it, and the plugin wraps
-        the file key for the public key.
+        makes a random file key, encrypts the data with it and wraps the file
+        key for the hybrid recipient.
       - Decrypting needs Touch ID. age passes the wrapped file key to the plugin,
         the plugin asks the enclave for the private-key operation, which prompts,
         and the plugin returns the file key so that age can decrypt the data.
@@ -1186,8 +1190,8 @@ TODO:
       - No call exports the plain key or imports one. To discard a key, delete its
         saved copy.
       - macOS 26 adds post-quantum keys: =SecureEnclave.MLKEM768= and =MLKEM1024=
-        for key exchange, and =MLDSA65= and =MLDSA87= for signing. The plugin uses
-        ML-KEM only with =--pq=, which this command doesn't pass.
+        for key exchange, and =MLDSA65= and =MLDSA87= for signing. This command
+        requests ML-KEM-768 with =--pq=.
 
       The plugin imports the CryptoKit calls for generating, saving, loading, the
       public key and key agreement. The rest of the table comes from the macOS 26.2
@@ -1223,7 +1227,7 @@ TODO:
       | Step               | Result                                                       |
       |--------------------+--------------------------------------------------------------|
       | Secret read as hex | =636f72726563742d686f727365=                                 |
-      | Identity created   | =identity.txt=, with public key =age1se1...=                 |
+      | Identity created   | =identity.txt=, with public recipient =age1tagpq1...=        |
       | Password generated | =9f3a...c71e=, 64 hex characters                             |
       | Password encrypted | =keychain-password.age=                                      |
       | Touch ID check     | Decrypts the file and compares, to prove it works            |

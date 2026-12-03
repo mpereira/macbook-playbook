@@ -1,0 +1,10 @@
+#!/bin/bash
+state_directory="$HOME/../state"
+/usr/bin/env >>"$state_directory/child-env.log"
+printf 'age-inspect %s\n' "$*" >>"$state_directory/argv.log"
+[[ "$1" == --json && -s "$2" ]] || exit 1
+if [[ -f "$state_directory/mixed-envelope" ]]; then
+  echo '{"postquantum":"no","stanza_types":["mlkem768p256tagv2","piv-p256"]}'
+else
+  echo '{"postquantum":"yes","stanza_types":["mlkem768p256tagv2"]}'
+fi
