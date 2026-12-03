@@ -1113,12 +1113,13 @@ TODO:
       #+begin_example
       # created: <time>
       # access control: any biometry
-      # public key: age1tagpq1...
+      # public key: age1se1...
+      # public key (post-quantum): age1tagpq1...
       AGE-PLUGIN-SE-1...
       #+end_example
 
       The last line is the wrapped copy, Bech32-encoded. Its prefix tells age which
-      plugin to start, and age doesn't look inside it. The public key comment is
+      plugin to start, and age doesn't look inside it. The public key comments are
       only for people: =age-plugin-se recipients --pq= skips comments, and gets the
       public key by loading the wrapped copy.
 
