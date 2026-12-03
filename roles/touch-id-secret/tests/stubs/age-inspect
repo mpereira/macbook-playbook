@@ -1,0 +1,7 @@
+#!/bin/bash
+[[ "$1" == --json && -s "$2" ]] || exit 1
+if [[ -f "$HOME/../state/mixed-envelope" ]]; then
+  echo '{"postquantum":"no","stanza_types":["mlkem768p256tagv2","piv-p256"]}'
+else
+  echo '{"postquantum":"yes","stanza_types":["mlkem768p256tagv2"]}'
+fi
