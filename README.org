@@ -703,9 +703,11 @@ TODO:
      - An =Edit= deny rule stops Claude's file tools.
      - The [[https://code.claude.com/docs/en/sandboxing][Bash sandbox]] stops shell commands and every process they start.
        It also limits writes to the working directory, a temporary directory,
-       and the package caches in =claude_sandbox_writable_paths= (uv, Terraform
-       and Cargo), plus the ones in =claude_sandbox_extra_writable_paths=
-       from the private vars file. Claude can't retry a blocked command outside the sandbox,
+       and the paths in =claude_sandbox_writable_paths=, including package
+       caches. In =group_vars/all=, =claude_sandbox_extra_writable_paths=
+       adds the build workspace at =/Volumes/tankette/mpereira-org-workspace=.
+       The private vars file can replace this list.
+       Claude can't retry a blocked command outside the sandbox,
        and Claude Code refuses to start if the sandbox is unavailable.
 
      Every pnpm that Claude runs, sandboxed or not, uses its own store,
