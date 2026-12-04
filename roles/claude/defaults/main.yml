@@ -66,8 +66,8 @@ claude_sandbox_writable_paths:
   - ~/.clojure/.cpcache
 
 # More paths in the claude_sandbox_writable_paths format, for one person's
-# projects, such as a build directory on an external volume. Set it in the
-# private vars file (see "Secrets" in README.org) rather than here. Name a
+# projects, such as a build directory on an external volume. The playbook
+# inventory sets this list. Private vars can override it. Name a
 # directory of its own, not a whole volume: everything under it is writable by
 # every sandboxed command.
 claude_sandbox_extra_writable_paths: []
