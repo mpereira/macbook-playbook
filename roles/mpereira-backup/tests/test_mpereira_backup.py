@@ -532,6 +532,16 @@ class LockAndStatusTests(Base):
         self.assertIn('Running now: mpereira-backup restic mac mount /x (PID', out)
         self.assertIn('the scheduled runs wait until it ends', out)
 
+    def test_status_names_a_scheduled_run_without_a_running_file(self):
+        cfg = self.cfg()
+        lock = Lock(cfg.lock_file)
+        with mock.patch.object(sys, 'argv', ['mpereira-backup', '--config', '/x/config.json', 'run']):
+            self.assertTrue(lock.acquire(wait=False))
+        self.addCleanup(lock.release)
+        out = jobs.status(cfg)
+        self.assertRegex(out, r'Running now: the scheduled run \(PID \d+\), on its current job since \d\d:\d\d')
+        self.assertNotIn('wait until it ends', out)
+
     def test_the_running_file_goes_when_the_job_ends(self):
         cfg = self.cfg()
         self.assertEqual(jobs.run(cfg, ['mac'], force=True), 0)
