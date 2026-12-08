@@ -84,6 +84,9 @@ claude_sandbox_unix_socket_directories:
   - "~/.claude/tmp/claude-{{ ansible_facts.user_uid }}"
   - "/private/tmp/claude-{{ ansible_facts.user_uid }}"
 
+# Inventory can grant access to an individual service socket by its path.
+claude_sandbox_extra_unix_sockets: []
+
 # Commands that run outside the Bash sandbox, with full access. Git hooks run
 # with them, and Claude can edit hook configuration such as lefthook.yml in
 # the working directory, so these make the sandbox a guard against accidents
@@ -200,7 +203,7 @@ claude_managed_settings:
     enableWeakerNetworkIsolation: true
     excludedCommands: "{{ claude_sandbox_all_excluded_commands }}"
     network:
-      allowUnixSockets: "{{ claude_sandbox_unix_socket_directories }}"
+      allowUnixSockets: "{{ claude_sandbox_unix_socket_directories + claude_sandbox_extra_unix_sockets }}"
     filesystem:
       allowWrite: "{{ claude_sandbox_all_writable_paths }}"
       denyWrite: "{{ claude_write_protected_paths }}"

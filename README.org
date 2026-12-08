@@ -172,8 +172,10 @@ TODO:
     These are the settings:
     | Setting                                  | Role            |
     | =agent_skills_extra_monorepos=           | skills          |
+    | =agent_pr_ci_preferences=                | skills          |
     | =claude_sandbox_extra_excluded_commands= | claude          |
     | =claude_sandbox_extra_writable_paths=    | claude          |
+    | =claude_sandbox_extra_unix_sockets=      | claude          |
     | =claude_user_instructions=               | claude          |
     | =dotemacs_repository=                    | dotemacs        |
     | =dotfiles_repository=                    | dotfiles        |
@@ -181,6 +183,11 @@ TODO:
     | =ssh_keys=                               | ssh-keys        |
     | =mpereira_backup_config=                 | mpereira-backup |
     | =mpereira_backup_secret_files=           | mpereira-backup |
+
+    Set =agent_pr_ci_preferences.repositories= to a mapping of repository names
+    such as =example/project= to =local=, =github= or =repository=. The skills
+    role writes the mapping to =~/.agents/pr-ci.json= when the variable is
+    present. An empty mapping makes all repositories follow their own settings.
 
     Each role's =defaults/main.yml= describes its settings' format.
 

@@ -152,6 +152,13 @@
     dest: "{{ home_directory }}/.agents/converge.json"
     mode: "0644"
 
+- name: Install PR CI backend preferences
+  copy:
+    content: "{{ agent_pr_ci_preferences | to_nice_json(indent=2) }}\n"
+    dest: "{{ home_directory }}/.agents/pr-ci.json"
+    mode: "0644"
+  when: agent_pr_ci_preferences is defined
+
 # A locally-maintained skill may have started as a real directory in
 # ~/.claude/skills. The symlink below can't replace a non-empty directory, and
 # this role now owns the skill, so remove the stray copy.
