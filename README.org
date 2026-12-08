@@ -184,6 +184,11 @@ TODO:
     | =mpereira_backup_config=                 | mpereira-backup |
     | =mpereira_backup_secret_files=           | mpereira-backup |
 
+    Set =agent_pr_ci_preferences.repositories= to a mapping of repository names
+    such as =example/project= to =local=, =github= or =repository=. The skills
+    role writes the mapping to =~/.agents/pr-ci.json= when the variable is
+    present. An empty mapping makes all repositories follow their own settings.
+
     Each role's =defaults/main.yml= describes its settings' format.
 
     Without =secrets.mk=, =make provision= prints a warning and runs with no vault
