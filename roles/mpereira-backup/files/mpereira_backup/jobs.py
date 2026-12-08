@@ -243,6 +243,7 @@ def run_check(cfg: Config, job: Job, st: State, log: Log) -> str:
         if job.read_data_subset:
             args += ['--read-data-subset', f'{now().month}/12']
         note_step(cfg.state_dir, f'checking {name}')
+        log(f'{name}: checking')
         rc = restic.run(cfg, repo, args, log, nice=job.nice)
         if rc == 0:
             st.repo(name)['last_check'] = iso()
@@ -538,7 +539,10 @@ def schedule_text(cfg: Config, job: Job) -> str:
 
 
 def ago(dt: datetime.datetime | None, t: datetime.datetime) -> str:
-    return f'{human_age(max(0.0, (t - dt).total_seconds()))} ago' if dt else 'never'
+    if dt is None:
+        return 'never'
+    seconds = (t - dt).total_seconds()
+    return 'just now' if seconds < 60 else f'{human_age(seconds)} ago'
 
 
 def at(dt: datetime.datetime, t: datetime.datetime) -> str:
@@ -594,30 +598,151 @@ def table(rows: list) -> list:
     return ['  ' + '  '.join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows]
 
 
-def last_progress(path: str, t: datetime.datetime) -> str:
-    """The last line of the log at PATH if it is a restic progress line, with its age."""
+def job_log(cfg: Config, name: str) -> tuple:
+    """The lines (time, text) that job NAME's log has from its last start on, and whether that run of it has ended."""
+    path = os.path.join(cfg.state_dir, 'logs', f'{name}.log')
     try:
         with open(path, 'rb') as f:
             f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 4096))
-            tail = f.read().decode('utf-8', 'replace').splitlines()
+            f.seek(max(0, f.tell() - LOG_TAIL))
+            raw = f.read().decode('utf-8', 'replace').splitlines()
     except OSError:
-        return ''
-    if not tail:
-        return ''
-    stamp, _, text = tail[-1].partition(' ')
-    m = PROGRESS.match(text.strip())
-    if not m:
-        return ''
-    try:
-        age = f' ({ago(parse_iso(stamp), t)})'
-    except ValueError:
-        age = ''
-    return f'progress: {m.group(1)}{age}'
+        return [], True
+    lines = []
+    for line in raw:
+        stamp, _, text = line.partition(' ')
+        lines.append((stamp, text))
+    start = max((i for i, (_, text) in enumerate(lines) if text.startswith(f'--- {name} (')), default=None)
+    if start is None:
+        return [], True
+    lines = lines[start:]
+    ended = any(text.startswith((f'{name} passed', f'{name} failed', f'{name} skipped')) for _, text in lines[1:])
+    return lines, ended
 
 
-def running_lines(cfg: Config, st: State, t: datetime.datetime) -> tuple:
-    """The lines that say what holds the lock now, and the name of the job that runs, if a run holds it."""
+LOG_TAIL = 512 * 1024   # what status reads of a job's log: restic writes a progress line a minute
+STARTED = re.compile(r'^--- (\S+) \(')
+PHASE = re.compile(r'^(load indexes|check all packs|check snapshots, trees and blobs|read (?:group|all data|\d+/\d+).*|'
+                   r'start (?:scan|backup).*|scan finished.*|repository [0-9a-f]+ opened.*)$')
+
+
+def current_job(cfg: Config, since: datetime.datetime | None) -> str:
+    """For a run that left no running.json (one from before it): the job whose log has a start and no end, the latest
+    such; '' if none, as between two jobs."""
+    best, best_t = '', None
+    for name in cfg.jobs:
+        lines, ended = job_log(cfg, name)
+        if not lines or ended:
+            continue
+        try:
+            t0 = parse_iso(lines[0][0])
+        except ValueError:
+            continue
+        if t0 is None or (since and t0 < since - datetime.timedelta(minutes=5)):
+            continue
+        if best_t is None or t0 > best_t:
+            best, best_t = name, t0
+    return best
+
+
+def place(cfg: Config, name: str) -> str:
+    """A repository by name and place: "mac (on tank)", "offsite (B2)", "tankette"."""
+    repo = cfg.repositories.get(name)
+    if not repo:
+        return name
+    label = repo_label(repo)
+    if label == name:
+        return name
+    return f'{name} (on {label})' if repo.drive else f'{name} ({label})'
+
+
+def job_purpose(cfg: Config, job: Job, flows: list, t: datetime.datetime) -> str:
+    """What JOB does, in a few words."""
+    if job.kind == 'backup':
+        return 'backs up ' + ' and '.join(f'{f[2]} → {f[3]}' for f in flows if f[4] is job)
+    if job.kind == 'check':
+        text = f'checks that each repository is whole ({", ".join(job.repositories)})'
+        if job.read_data_subset:
+            text += f', and reads part {t.month} of 12 of its data'
+        if job.read_new:
+            text += ', then reads back what a repository on a disk gained since the last check'
+        return text
+    if job.kind == 'copy-media':
+        return f'copies new photos and videos to {cfg.media.dest}' if cfg.media else 'copies new photos and videos'
+    return 'looks for overdue backups and failing jobs, and sends the reminders'
+
+
+def job_activity(cfg: Config, job: Job, lines: list, t: datetime.datetime) -> list:
+    """What JOB does now, from its log since it started: which repository or unit, and restic's phase and progress."""
+    out = []
+    current, sub = '', ''
+    if job.kind == 'check':
+        repos = list(job.repositories)
+        nxt, hold = 0, False   # hold: the next "restic check" is for the repository already named
+        for _, text in lines:
+            m = re.match(r'^(\S+): (skipped|checking$|.*reading them back|read back )', text)
+            if m and m.group(1) in repos:
+                i = repos.index(m.group(1))
+                if m.group(2) == 'skipped':
+                    nxt = max(nxt, i + 1)
+                    continue
+                current, nxt = m.group(1), max(nxt, i + 1)
+                hold = m.group(2) == 'checking'
+                sub = '' if hold else 'reading back what it gained since the last check'
+                if text.startswith(f'{current}: read back '):
+                    sub = f'reading back what it gained: {text[len(current) + 2:]}'
+                continue
+            if text.startswith('restic unlock'):
+                hold = True    # restic check runs again on the same repository after the unlock
+            elif text.startswith('restic check'):
+                if hold:
+                    hold = False
+                elif nxt < len(repos):
+                    current, sub = repos[nxt], ''
+                    nxt += 1
+        if current:
+            i = repos.index(current)
+            text = f'now: {place(cfg, current)}, {i + 1} of {len(repos)}'
+            if repos[i + 1:]:
+                text += f'; then {", ".join(repos[i + 1:])}'
+            out.append(text)
+            if sub:
+                out.append(sub)
+    elif job.kind == 'backup':
+        for _, text in lines:
+            m = re.match(rf'^{re.escape(job.repository)}: (\d+) of (\d+): (.*)$', text)
+            if m and not m.group(3).endswith((': finished by the last run', ': gone')):
+                current = f'now: unit {m.group(1)} of {m.group(2)}, {m.group(3)}'
+        if current:
+            out.append(current)
+    phase, progress, progress_at = '', '', ''
+    for stamp, text in lines:
+        if not text.startswith('  '):
+            if text.startswith('restic '):
+                phase, progress = '', ''
+            continue
+        body = text.strip()
+        m = PROGRESS.match(body)
+        if m:
+            progress = m.group(1)
+            progress_at = stamp
+        elif PHASE.match(body):
+            phase, progress = body, ''
+    if phase or progress:
+        text = 'restic: ' + (phase or 'working')
+        if progress:
+            try:
+                age = f' ({ago(parse_iso(progress_at), t)})'
+            except ValueError:
+                age = ''
+            text += f', {progress}{age}'
+        out.append(text)
+    return out
+
+
+def running_lines(cfg: Config, st: State, t: datetime.datetime, flows: list) -> tuple:
+    """The lines that say what holds the lock now and what it does, and the name of the job that runs, if a run
+    holds it. A run names its job in running.json; a run from before running.json is read from the jobs' logs."""
     lock = Lock(cfg.lock_file)
     if lock.acquire(wait=False):
         lock.release()
@@ -627,36 +752,41 @@ def running_lines(cfg: Config, st: State, t: datetime.datetime) -> tuple:
     pid, since = (parts + ['', ''])[:2]
     args = parts[2] if len(parts) > 2 else ''
     started = parse_iso(since) if since[:1].isdigit() else None
+    tokens = args.split()
     try:
         r = read_json(running_path(cfg.state_dir), None)
     except ValueError:
         r = None
     if not isinstance(r, dict) or str(r.get('pid')) != pid:
-        tokens = args.split()
-        if 'run' in tokens and not tokens[tokens.index('run') + 1:]:
-            # a scheduled run between two jobs, or one from before running.json: the lock's time is its current job's
-            since_text = f', on its current job since {started:%H:%M}' if started else ''
-            return [f'Running now: the scheduled run (PID {pid}){since_text}'], ''
+        r = None
+    if r is None and 'run' not in tokens:
         what = f'mpereira-backup {args}'.strip()
         head = f'Running now: {what} (PID {pid}' + (f', started {when(started, t)}' if started else '') + ')'
-        if 'run' in tokens:
-            return [head], ''
         return [head, '  the scheduled runs wait until it ends'], ''
-    begun = parse_iso(r.get('started'))
-    lines = [f'Running now: {r["job"]}' + (f', started {begun:%H:%M} ({ago(begun, t)})' if begun else '')]
-    if r.get('step'):
-        lines.append(f'  {r["step"]}')
-    progress = last_progress(r.get('log', ''), t)
-    if progress:
-        lines.append(f'  {progress}')
-    tokens = args.split()
+    name = r['job'] if r else current_job(cfg, started)
+    if name not in cfg.jobs:
+        return [f'Running now: a run (PID {pid}), between two jobs'], ''
+    job = cfg.jobs[name]
+    lines_log, _ = job_log(cfg, name)
+    begun = parse_iso(r.get('started')) if r else None
+    if begun is None and lines_log:
+        try:
+            begun = parse_iso(lines_log[0][0])
+        except ValueError:
+            begun = None
+    lines = [f'Running now: {name}' + (f', started {begun:%H:%M} ({ago(begun, t)})' if begun else '')]
+    lines.append(f'  {job_purpose(cfg, job, flows, t)}')
+    activity = job_activity(cfg, job, lines_log, t)
+    if r and r.get('step') and not any(a.startswith('now:') for a in activity):
+        activity.insert(0, r['step'])
+    lines += [f'  {a}' for a in activity]
     if 'run' in tokens:
         rest = tokens[tokens.index('run') + 1:]
         names = [x for x in rest if not x.startswith('-')]
         force = '--force' in rest
         selected = ordered([cfg.jobs[n] for n in (names or list(cfg.jobs)) if n in cfg.jobs])
         order = [jb.name for jb in selected]
-        later = selected[order.index(r['job']) + 1:] if r['job'] in order else []
+        later = selected[order.index(name) + 1:] if name in order else []
         then = []
         for jb in later:
             j = st.data['jobs'].get(jb.name, {})
@@ -664,8 +794,8 @@ def running_lines(cfg: Config, st: State, t: datetime.datetime) -> tuple:
             if force or (is_due(jb, parse_iso(j.get('last_success')), t) and not (wait and t < wait)):
                 then.append(jb.name)
         if then:
-            lines.append('  then: ' + ', '.join(then))
-    return lines, r['job']
+            lines.append('  after it: ' + ', '.join(then))
+    return lines, name
 
 
 def job_state(cfg: Config, job: Job, j: dict, running: str) -> str:
@@ -685,9 +815,6 @@ def status(cfg: Config) -> str:
     why = paused(cfg)
     if why:
         lines += [f'PAUSED: {why}', '']
-    running, running_job = running_lines(cfg, st, t)
-    if running:
-        lines += running + ['']
 
     def job_note(job: Job, j: dict, state: str) -> str:
         if state == 'running':
@@ -707,6 +834,9 @@ def status(cfg: Config) -> str:
                 frm = f'{frm} ({s.name})'
             seen.add((frm, to))
             flows.append((repo, s, frm, to, job))
+    running, running_job = running_lines(cfg, st, t, flows)
+    if running:
+        lines += running + ['']
     width = max((len(f[2]) for f in flows), default=0)
     rows = []
     for repo, s, frm, to, job in flows:
