@@ -491,7 +491,7 @@ def run(cfg: Config, names: list, force: bool = False) -> int:
 #              blocks: Mac → B2, tank → B2, check, check-data
 #              the next run removes it; to remove it now: mpereira-backup restic offsite unlock
 
-PROGRESS = re.compile(r'^\[\d+:\d\d(?::\d\d)?\]\s+(.*)$')   # restic's progress line: [1:04:52] 89.53%  248 / 277 snapshots
+PROGRESS = re.compile(r'^\[(\d+(?::\d\d){1,2})\]\s+(.*)$')   # restic's progress line: [1:04:52] 89.53%  248 / 277 snapshots
 SYMBOL = {'ok': '✓', 'failed': '✗', 'running': '…', 'away': '–', 'never': '·'}
 
 
@@ -598,32 +598,61 @@ def table(rows: list) -> list:
     return ['  ' + '  '.join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows]
 
 
-def job_log(cfg: Config, name: str) -> tuple:
-    """The lines (time, text) that job NAME's log has from its last start on, and whether that run of it has ended."""
+LOG_TAIL = 512 * 1024         # what status reads of a job's log for the run that goes on: restic logs a line a minute
+HISTORY_TAIL = 4 * 1024 * 1024  # what it reads for the earlier runs, to estimate how long this one takes
+PHASE = re.compile(r'^(load indexes|check all packs|check snapshots, trees and blobs|read (?:group|all data|\d+/\d+).*|'
+                   r'start (?:scan|backup).*|scan finished.*|repository [0-9a-f]+ opened.*)$')
+READ_BACK = re.compile(r'^read back ([0-9.]+) (B|KB|MB|GB|TB) of ([0-9.]+) (B|KB|MB|GB|TB)$')
+SIZE = {'B': 1, 'KB': 1e3, 'MB': 1e6, 'GB': 1e9, 'TB': 1e12}
+
+
+def read_log(cfg: Config, name: str, tail: int) -> list:
+    """The last TAIL bytes of job NAME's log, as (time, text) lines; the first line may be cut, and is dropped."""
     path = os.path.join(cfg.state_dir, 'logs', f'{name}.log')
     try:
         with open(path, 'rb') as f:
             f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - LOG_TAIL))
+            size = f.tell()
+            f.seek(max(0, size - tail))
             raw = f.read().decode('utf-8', 'replace').splitlines()
     except OSError:
-        return [], True
-    lines = []
+        return []
+    if size > tail and raw:
+        raw = raw[1:]
+    out = []
     for line in raw:
         stamp, _, text = line.partition(' ')
-        lines.append((stamp, text))
-    start = max((i for i, (_, text) in enumerate(lines) if text.startswith(f'--- {name} (')), default=None)
-    if start is None:
+        out.append((stamp, text))
+    return out
+
+
+def runs_of(name: str, lines: list) -> list:
+    """LINES cut into the runs of job NAME: (lines of the run, how it ended: 'passed', 'failed', 'skipped', or '')."""
+    runs = []
+    for stamp, text in lines:
+        if text.startswith(f'--- {name} ('):
+            runs.append([[(stamp, text)], ''])
+        elif runs and not runs[-1][1]:
+            runs[-1][0].append((stamp, text))
+            for end in ('passed', 'failed', 'skipped'):
+                if text.startswith(f'{name} {end}'):
+                    runs[-1][1] = end
+    return [(r[0], r[1]) for r in runs]
+
+
+def job_log(cfg: Config, name: str) -> tuple:
+    """The lines (time, text) that job NAME's log has from its last start on, and whether that run of it has ended."""
+    runs = runs_of(name, read_log(cfg, name, LOG_TAIL))
+    if not runs:
         return [], True
-    lines = lines[start:]
-    ended = any(text.startswith((f'{name} passed', f'{name} failed', f'{name} skipped')) for _, text in lines[1:])
-    return lines, ended
+    return runs[-1][0], bool(runs[-1][1])
 
 
-LOG_TAIL = 512 * 1024   # what status reads of a job's log: restic writes a progress line a minute
-STARTED = re.compile(r'^--- (\S+) \(')
-PHASE = re.compile(r'^(load indexes|check all packs|check snapshots, trees and blobs|read (?:group|all data|\d+/\d+).*|'
-                   r'start (?:scan|backup).*|scan finished.*|repository [0-9a-f]+ opened.*)$')
+def the_time(stamp: str) -> datetime.datetime | None:
+    try:
+        return parse_iso(stamp)
+    except ValueError:
+        return None
 
 
 def current_job(cfg: Config, since: datetime.datetime | None) -> str:
@@ -634,10 +663,7 @@ def current_job(cfg: Config, since: datetime.datetime | None) -> str:
         lines, ended = job_log(cfg, name)
         if not lines or ended:
             continue
-        try:
-            t0 = parse_iso(lines[0][0])
-        except ValueError:
-            continue
+        t0 = the_time(lines[0][0])
         if t0 is None or (since and t0 < since - datetime.timedelta(minutes=5)):
             continue
         if best_t is None or t0 > best_t:
@@ -672,42 +698,140 @@ def job_purpose(cfg: Config, job: Job, flows: list, t: datetime.datetime) -> str
     return 'looks for overdue backups and failing jobs, and sends the reminders'
 
 
-def job_activity(cfg: Config, job: Job, lines: list, t: datetime.datetime) -> list:
-    """What JOB does now, from its log since it started: which repository or unit, and restic's phase and progress."""
+def repos_of_lines(repos: list, lines: list) -> list:
+    """For the lines of one run of a check job: the repository each line is about ('' before the first). A check logs
+    "NAME: checking" (or, before that line was logged, only "restic check", one for each repository in order),
+    "NAME: skipped, ..." for one it does not check, and "NAME: ... reading them back" for a read-back."""
     out = []
-    current, sub = '', ''
-    if job.kind == 'check':
-        repos = list(job.repositories)
-        nxt, hold = 0, False   # hold: the next "restic check" is for the repository already named
-        for _, text in lines:
-            m = re.match(r'^(\S+): (skipped|checking$|.*reading them back|read back )', text)
-            if m and m.group(1) in repos:
-                i = repos.index(m.group(1))
-                if m.group(2) == 'skipped':
-                    nxt = max(nxt, i + 1)
-                    continue
+    current, nxt, hold = '', 0, False   # hold: the next "restic check" is for the repository already named
+    for _, text in lines:
+        m = re.match(r'^(\S+): (skipped|checking$|.*reading them back|read back )', text)
+        if m and m.group(1) in repos:
+            i = repos.index(m.group(1))
+            if m.group(2) == 'skipped':
+                nxt = max(nxt, i + 1)
+            else:
                 current, nxt = m.group(1), max(nxt, i + 1)
                 hold = m.group(2) == 'checking'
-                sub = '' if hold else 'reading back what it gained since the last check'
-                if text.startswith(f'{current}: read back '):
-                    sub = f'reading back what it gained: {text[len(current) + 2:]}'
-                continue
-            if text.startswith('restic unlock'):
-                hold = True    # restic check runs again on the same repository after the unlock
-            elif text.startswith('restic check'):
-                if hold:
-                    hold = False
-                elif nxt < len(repos):
-                    current, sub = repos[nxt], ''
-                    nxt += 1
+        elif text.startswith('restic unlock'):
+            hold = True    # restic check runs again on the same repository after the unlock
+        elif text.startswith('restic check'):
+            if hold:
+                hold = False
+            elif nxt < len(repos):
+                current = repos[nxt]
+                nxt += 1
+        out.append(current)
+    return out
+
+
+def check_times(cfg: Config, job: Job) -> dict:
+    """How long each repository took, the last time this check passed on it: repository -> seconds."""
+    times = {}
+    for lines, end in runs_of(job.name, read_log(cfg, job.name, HISTORY_TAIL)):
+        if not end:
+            continue
+        reps = repos_of_lines(list(job.repositories), lines)
+        i = 0
+        while i < len(lines):
+            repo = reps[i]
+            j = i
+            while j < len(lines) and reps[j] == repo:
+                j += 1
+            if repo:
+                seg = [text for _, text in lines[i:j]]
+                exits = [text for text in seg if text.startswith('restic exited with ')]
+                bad = any(re.search(r'\b[1-9][\d,]* do not match', text) for text in seg)
+                t0, t1 = the_time(lines[i][0]), the_time(lines[min(j, len(lines) - 1)][0])
+                if exits and exits[-1] == 'restic exited with 0' and not bad and t0 and t1:
+                    times[repo] = (t1 - t0).total_seconds()
+            i = j
+    return times
+
+
+def usual_time(cfg: Config, job: Job) -> float | None:
+    """How long JOB took, in seconds: the middle of its last five runs that passed."""
+    spans = []
+    for lines, end in runs_of(job.name, read_log(cfg, job.name, HISTORY_TAIL)):
+        t0, t1 = the_time(lines[0][0]), the_time(lines[-1][0])
+        if end == 'passed' and t0 and t1:
+            spans.append((t1 - t0).total_seconds())
+    spans = sorted(spans[-5:])
+    return spans[len(spans) // 2] if spans else None
+
+
+def duration_text(seconds: float) -> str:
+    m = max(1, round(seconds / 60))
+    return f'{m} min' if m < 60 else f'{m // 60} h {m % 60} min' if m % 60 else f'{m // 60} h'
+
+
+def clock(dt: datetime.datetime, t: datetime.datetime) -> str:
+    """When something ends: "~15:25 (in 29 min)", or "any time now" when it is past."""
+    left = (dt - t).total_seconds()
+    if left < 60:
+        return 'any time now'
+    return f'{at(dt, t)} (in {duration_text(left)})'
+
+
+def progress_eta(progress: str, elapsed: str, at_time: datetime.datetime | None) -> datetime.datetime | None:
+    """When restic's step ends, from its progress line: restic's own ETA when it prints one (a backup), else the time
+    so far divided by the share done."""
+    if at_time is None:
+        return None
+    m = re.search(r'\bETA (\d+(?::\d\d){1,2})\b', progress)
+    if m:
+        return at_time + datetime.timedelta(seconds=clock_seconds(m.group(1)))
+    m = re.match(r'^([0-9.]+)%', progress)
+    if not m or not elapsed:
+        return None
+    done = float(m.group(1))
+    if done <= 0 or done >= 100:
+        return None
+    spent = clock_seconds(elapsed)
+    return at_time + datetime.timedelta(seconds=spent * (100 - done) / done)
+
+
+def clock_seconds(text: str) -> int:
+    """restic's durations: "20:57" (minutes, seconds) or "1:04:52" (hours, minutes, seconds)."""
+    n = 0
+    for part in text.split(':'):
+        n = n * 60 + int(part)
+    return n
+
+
+def job_activity(cfg: Config, job: Job, lines: list, t: datetime.datetime) -> tuple:
+    """What JOB does now, from its log since it started: which repository or unit, restic's phase and progress, and
+    when the step ends. Returns (lines, when the job ends or None)."""
+    out = []
+    step_end = None
+    current, current_from = '', None
+    if job.kind == 'check':
+        repos = list(job.repositories)
+        reps = repos_of_lines(repos, lines)
+        current = reps[-1] if reps else ''
         if current:
+            current_from = the_time(lines[reps.index(current)][0])
             i = repos.index(current)
             text = f'now: {place(cfg, current)}, {i + 1} of {len(repos)}'
             if repos[i + 1:]:
                 text += f'; then {", ".join(repos[i + 1:])}'
             out.append(text)
-            if sub:
-                out.append(sub)
+            # a read-back of what the repository gained: its pace so far says when it ends
+            started_reading, last = None, None
+            for k, (stamp, text) in enumerate(lines):
+                if reps[k] != current or not text.startswith(f'{current}: '):
+                    continue
+                rest = text[len(current) + 2:]
+                if rest.endswith('reading them back'):
+                    started_reading, last = the_time(stamp), None
+                m = READ_BACK.match(rest)
+                if m:
+                    last = (the_time(stamp), float(m.group(1)) * SIZE[m.group(2)], float(m.group(3)) * SIZE[m.group(4)],
+                            rest)
+            if started_reading and last and last[0] and last[1] > 0:
+                pace = last[1] / max(1.0, (last[0] - started_reading).total_seconds())
+                step_end = last[0] + datetime.timedelta(seconds=(last[2] - last[1]) / pace)
+                out.append(f'reading back what it gained: {last[3]}; ends {clock(step_end, t)}')
     elif job.kind == 'backup':
         for _, text in lines:
             m = re.match(rf'^{re.escape(job.repository)}: (\d+) of (\d+): (.*)$', text)
@@ -715,7 +839,7 @@ def job_activity(cfg: Config, job: Job, lines: list, t: datetime.datetime) -> li
                 current = f'now: unit {m.group(1)} of {m.group(2)}, {m.group(3)}'
         if current:
             out.append(current)
-    phase, progress, progress_at = '', '', ''
+    phase, progress, progress_at, elapsed = '', '', None, ''
     for stamp, text in lines:
         if not text.startswith('  '):
             if text.startswith('restic '):
@@ -724,20 +848,40 @@ def job_activity(cfg: Config, job: Job, lines: list, t: datetime.datetime) -> li
         body = text.strip()
         m = PROGRESS.match(body)
         if m:
-            progress = m.group(1)
-            progress_at = stamp
+            elapsed, progress, progress_at = m.group(1), m.group(2), the_time(stamp)
         elif PHASE.match(body):
             phase, progress = body, ''
-    if phase or progress:
+    if (phase or progress) and not (step_end and job.kind == 'check'):
         text = 'restic: ' + (phase or 'working')
         if progress:
-            try:
-                age = f' ({ago(parse_iso(progress_at), t)})'
-            except ValueError:
-                age = ''
-            text += f', {progress}{age}'
+            text += f', {progress} ({ago(progress_at, t)})'
+            end = progress_eta(progress, elapsed, progress_at)
+            if end:
+                text += f'; this step ends {clock(end, t)}'
+                step_end = step_end or end
         out.append(text)
-    return out
+
+    # when the whole job ends
+    job_end = None
+    if job.kind == 'check' and current:
+        times = check_times(cfg, job)
+        repos = list(job.repositories)
+        later = repos[repos.index(current) + 1:]
+        if current in times and all(r in times for r in later) and current_from:
+            left = max(times[current] - (t - current_from).total_seconds(), 0.0)
+            if step_end:
+                left = max(left, (step_end - t).total_seconds())
+            job_end = t + datetime.timedelta(seconds=left + sum(times[r] for r in later))
+        else:
+            unknown = [r for r in [current] + later if r not in times]
+            out.append(f'no earlier check of {", ".join(unknown)} to say when the job ends')
+    elif job.kind != 'check' and lines:
+        usual, t0 = usual_time(cfg, job), the_time(lines[0][0])
+        if usual and t0:
+            job_end = t0 + datetime.timedelta(seconds=usual)
+            if step_end and step_end > job_end:
+                job_end = step_end
+    return out, job_end
 
 
 def running_lines(cfg: Config, st: State, t: datetime.datetime, flows: list) -> tuple:
@@ -774,9 +918,11 @@ def running_lines(cfg: Config, st: State, t: datetime.datetime, flows: list) -> 
             begun = parse_iso(lines_log[0][0])
         except ValueError:
             begun = None
-    lines = [f'Running now: {name}' + (f', started {begun:%H:%M} ({ago(begun, t)})' if begun else '')]
-    lines.append(f'  {job_purpose(cfg, job, flows, t)}')
-    activity = job_activity(cfg, job, lines_log, t)
+    activity, job_end = job_activity(cfg, job, lines_log, t)
+    head = f'Running now: {name}' + (f', started {begun:%H:%M} ({ago(begun, t)})' if begun else '')
+    if job_end:
+        head += f'; ends {clock(job_end, t)}'
+    lines = [head, f'  {job_purpose(cfg, job, flows, t)}']
     if r and r.get('step') and not any(a.startswith('now:') for a in activity):
         activity.insert(0, r['step'])
     lines += [f'  {a}' for a in activity]

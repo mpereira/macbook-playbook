@@ -562,6 +562,59 @@ class LockAndStatusTests(Base):
         self.assertIn('Running now: mpereira-backup restic mac mount /x (PID', out)
         self.assertIn('the scheduled runs wait until it ends', out)
 
+    def test_status_estimates_when_the_step_and_the_job_end(self):
+        raw = self.raw()
+        raw['repositories']['other'] = dict(raw['repositories']['mac'], repository=os.path.join(self.tmp, 'repo-other'))
+        raw['jobs']['check'] = {'kind': 'check', 'due': {'every_days': 7}}
+        cfg = config.parse(raw, '<test>')
+        t = datetime.datetime.now().astimezone().replace(microsecond=0)
+
+        def at(minutes: float) -> str:
+            return (t + datetime.timedelta(minutes=minutes)).isoformat()
+
+        # last week: mac took 60 minutes and other 30; now mac is 25% through its step after 10 minutes
+        self.mk('state/logs/check.log',
+                f'{at(-10080)} --- check (check) started\n'
+                f'{at(-10080)} mac: checking\n{at(-10080)} restic check\n{at(-10021)} restic exited with 0\n'
+                f'{at(-10020)} other: checking\n{at(-10020)} restic check\n{at(-9991)} restic exited with 0\n'
+                f'{at(-9990)} check passed: checked mac, other\n'
+                f'{at(-10)} --- check (check) started\n'
+                f'{at(-10)} mac: checking\n{at(-10)} restic check\n'
+                f'{at(-10)}   check snapshots, trees and blobs\n'
+                f'{at(0)}   [10:00] 25.00%  25 / 100 snapshots\n')
+        lock = Lock(cfg.lock_file)
+        with mock.patch.object(sys, 'argv', ['mpereira-backup', 'run']):
+            self.assertTrue(lock.acquire(wait=False))
+        self.addCleanup(lock.release)
+        util.write_json(util.running_path(cfg.state_dir), {'job': 'check', 'pid': os.getpid(), 'started': at(-10),
+                                                           'step': '', 'log': ''})
+        out = jobs.status(cfg)
+        step_end = (t + datetime.timedelta(minutes=30)).strftime('%H:%M')
+        job_end = (t + datetime.timedelta(minutes=80)).strftime('%H:%M')   # 50 left of mac (by last week), 30 of other
+        self.assertIn(f'this step ends ~{step_end} (in 30 min)', out)
+        self.assertIn(f'; ends ~{job_end} (in 1 h 20 min)', out)
+
+    def test_a_backup_uses_restics_eta_and_its_usual_time(self):
+        cfg = self.cfg()
+        t = datetime.datetime.now().astimezone().replace(microsecond=0)
+
+        def at(minutes: float) -> str:
+            return (t + datetime.timedelta(minutes=minutes)).isoformat()
+
+        self.mk('state/logs/mac.log',
+                f'{at(-120)} --- mac (backup) started\n{at(-100)} mac passed: 1 sources backed up in 1 snapshots\n'
+                f'{at(-2)} --- mac (backup) started\n{at(-2)} mac: 1 of 1: files\n{at(-2)} restic backup\n'
+                f'{at(0)}   [2:00] 50.00%  10 files 1 GiB, total 20 files 2 GiB, 0 errors ETA 5:00\n')
+        lock = Lock(cfg.lock_file)
+        with mock.patch.object(sys, 'argv', ['mpereira-backup', 'run']):
+            self.assertTrue(lock.acquire(wait=False))
+        self.addCleanup(lock.release)
+        util.write_json(util.running_path(cfg.state_dir), {'job': 'mac', 'pid': os.getpid(), 'started': at(-2),
+                                                           'step': '', 'log': ''})
+        out = jobs.status(cfg)
+        self.assertIn(f'this step ends ~{(t + datetime.timedelta(minutes=5)).strftime("%H:%M")} (in 5 min)', out)
+        self.assertIn(f'; ends ~{(t + datetime.timedelta(minutes=18)).strftime("%H:%M")} (in 18 min)', out)
+
     def test_status_names_a_scheduled_run_without_a_running_file(self):
         cfg = self.cfg()
         lock = Lock(cfg.lock_file)
