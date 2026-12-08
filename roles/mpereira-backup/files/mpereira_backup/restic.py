@@ -1,14 +1,16 @@
 """Runs restic against a repository from the settings: its environment, its cache, and its output in the log."""
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import os
 import shlex
+import socket
 import subprocess
 
 from .config import Config, Repository
-from .util import Fail, Log, mounted
+from .util import Fail, Log, iso, mounted
 
 # Restic reads these from the environment. They are removed before a run, so only the settings say which repository it is.
 RESTIC_VARS = ('RESTIC_REPOSITORY', 'RESTIC_REPOSITORY_FILE', 'RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE',
@@ -87,12 +89,77 @@ def check_ready(cfg: Config, repo: Repository) -> None:
 ADDED = re.compile(r'Added to the repository: ([0-9.]+) (B|KiB|MiB|GiB|TiB)\b')
 UNITS = {'B': 1, 'KiB': 1 << 10, 'MiB': 1 << 20, 'GiB': 1 << 30, 'TiB': 1 << 40}
 
+# What restic prints when another process holds a lock on the repository, and the exit code it then ends with:
+#   unable to create lock in backend: repository is already locked exclusively by PID 78306 on pluto by mpereira (...)
+#   lock was created at 2026-12-05 22:02:35 (62h49m19.426702s ago)
+LOCK_EXIT = 11
+LOCKED_BY = re.compile(r'repository is already locked (exclusively )?by PID (\d+) on (\S+) by (\S+)')
+LOCK_CREATED = re.compile(r'lock was created at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)')
 
-def run(cfg: Config, repo: Repository, args: list, log: Log, nice: int = 0, errors: list = None,
-        added: list = None) -> int:
+# The locks restic refused on, by repository name, since the last clear(): each job clears it before it starts, and
+# records what is left when it ends, so status can say what holds a job back.
+locks: dict = {}
+
+
+def this_host() -> str:
+    return socket.gethostname().split('.')[0]
+
+
+def pid_alive(pid: int) -> bool:
+    """True unless no process PID exists here. A process of another user counts as alive."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def dead_here(lock: dict) -> bool:
+    """True if restic made LOCK on this computer, in a process that is gone: no one will ever release it. A crash, a
+    reboot, or a full disk leaves such a lock, and it then blocks every backup and check of the repository."""
+    return bool(lock.get('pid')) and lock.get('host', '').split('.')[0] == this_host() and not pid_alive(lock['pid'])
+
+
+def lock_text(lock: dict, since: str = '') -> str:
+    """LOCK in words, such as: locked since 2026-12-05 22:02 by restic 78306 on pluto, a process that is gone. SINCE,
+    if given, says when in place of the lock's time."""
+    when = since or (lock['created'][:16].replace('T', ' ') if lock.get('created') else '')
+    text = f'locked{" since " + when if when else ""} by restic {lock.get("pid", "?")} on {lock.get("host", "?")}'
+    if lock.get('host', '').split('.')[0] == this_host() and lock.get('pid'):
+        text += ', a process that still runs' if pid_alive(lock['pid']) else ', a process that is gone'
+    return text
+
+
+def run(cfg: Config, repo: Repository, args: list, log: Log, nice: int = 0, errors: list | None = None,
+        added: list | None = None) -> int:
     """Runs restic and writes each line it prints to the log. Returns its exit code. If ERRORS is a list, the lines that
     start with "error: " (the files that restic could not read) are added to it. If ADDED is a list, the bytes that
-    each backup says it added to the repository (before compression) are added to it."""
+    each backup says it added to the repository (before compression) are added to it.
+
+    If restic refuses because of a lock that a process on this computer left and that process is gone, "restic unlock"
+    removes it and restic runs once more. Unlock removes only the locks that restic itself sees as stale, so it never
+    takes a lock from a restic that still runs. A lock that stays is kept in LOCKS for the job's record."""
+    lock = {}
+    rc = _run(cfg, repo, args, log, nice, errors, added, lock)
+    if rc == LOCK_EXIT and lock and dead_here(lock):
+        log(f'{repo.name}: a lock from {lock["created"] or "an unknown time"} holds the repository; restic '
+            f'{lock["pid"]} made it on this computer, and that process is gone: removing it')
+        if _run(cfg, repo, ['unlock'], log, 0, None, None, {}) == 0:
+            lock = {}
+            rc = _run(cfg, repo, args, log, nice, errors, added, lock)
+    if rc == LOCK_EXIT and lock:
+        locks[repo.name] = lock
+    else:
+        locks.pop(repo.name, None)
+    return rc
+
+
+def _run(cfg: Config, repo: Repository, args: list, log: Log, nice: int, errors: list | None, added: list | None,
+         lock: dict) -> int:
+    """One run of restic. Fills LOCK with what restic says of a lock that refused it: repository, pid, host, user,
+    exclusive, created (ISO 8601), and seen."""
     check_ready(cfg, repo)
     argv = command(cfg, repo, args)
     log('restic', ' '.join(shlex.quote(a) for a in args))
@@ -110,8 +177,16 @@ def run(cfg: Config, repo: Repository, args: list, log: Log, nice: int = 0, erro
             if errors is not None and line.startswith('error: '):
                 errors.append(line)
             m = ADDED.match(line) if added is not None else None
-            if m:
+            if m and added is not None:
                 added.append(int(float(m.group(1)) * UNITS[m.group(2)]))
+            m = LOCKED_BY.search(line)
+            if m:
+                lock.update(repository=repo.name, pid=int(m.group(2)), host=m.group(3), user=m.group(4),
+                            exclusive=bool(m.group(1)), created='', seen=iso())
+            m = LOCK_CREATED.search(line)
+            if m and lock:
+                t = datetime.datetime.strptime(m.group(1), '%Y-%m-%d %H:%M:%S').astimezone()
+                lock['created'] = iso(t)
     rc = p.returncode
     if rc < 0:
         rc = 128 - rc   # stopped by a signal: the shell's number

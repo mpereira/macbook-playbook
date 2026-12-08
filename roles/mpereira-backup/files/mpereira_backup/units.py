@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 
 from . import build_outputs, patterns, restic
 from .config import Config, Repository, Source, drive_of_path
-from .util import Fail, Log, free_bytes, human_bytes, iso, mounted, now, parse_iso, read_json, show, write_json
+from .util import Fail, Log, free_bytes, human_bytes, iso, mounted, note_step, now, parse_iso, read_json, show, \
+    write_json
 
 
 @dataclass
@@ -260,6 +261,7 @@ def backup(cfg: Config, name: str, log: Log, continuing: bool = False, extra: li
                 raise Fail(f'{name}: only {human_bytes(free)} free where it is, under {human_bytes(repo.min_free_bytes)}; '
                            f'backup stopped', 75)
         log(head)
+        note_step(cfg.state_dir, f'backing up to {name}, {i} of {len(units)}: {show(u.name)}')
         args = list(base)
         if u.tag:
             args += ['--tag', u.tag]
