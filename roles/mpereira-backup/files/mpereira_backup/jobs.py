@@ -632,8 +632,15 @@ def running_lines(cfg: Config, st: State, t: datetime.datetime) -> tuple:
     except ValueError:
         r = None
     if not isinstance(r, dict) or str(r.get('pid')) != pid:
+        tokens = args.split()
+        if 'run' in tokens and not tokens[tokens.index('run') + 1:]:
+            # a scheduled run between two jobs, or one from before running.json: the lock's time is its current job's
+            since_text = f', on its current job since {started:%H:%M}' if started else ''
+            return [f'Running now: the scheduled run (PID {pid}){since_text}'], ''
         what = f'mpereira-backup {args}'.strip()
         head = f'Running now: {what} (PID {pid}' + (f', started {when(started, t)}' if started else '') + ')'
+        if 'run' in tokens:
+            return [head], ''
         return [head, '  the scheduled runs wait until it ends'], ''
     begun = parse_iso(r.get('started'))
     lines = [f'Running now: {r["job"]}' + (f', started {begun:%H:%M} ({ago(begun, t)})' if begun else '')]
