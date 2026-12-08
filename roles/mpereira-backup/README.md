@@ -441,10 +441,11 @@ still pauses.
 ```text
 mpereira-backup, Tue 8 Dec 14:20
 
-Running now: check, started 13:04 (68 min ago)
-  checking tankette
-  progress: 90.61%  251 / 277 snapshots (1 min ago)
-  then: check-data, health
+Running now: check-data, started 14:29 (24 min ago)
+  checks that each repository is whole (mac, offsite, tankette), and reads part 12 of 12 of its data
+  now: mac (on tank), 1 of 3; then offsite, tankette
+  restic: check snapshots, trees and blobs, 28.52%  79 / 277 snapshots (just now)
+  after it: health
 
 Backups
   ✓  Mac  → tank      1 h ago      every hour               next ~15:03
@@ -470,8 +471,9 @@ Problems
 Drives: tank mounted · tankette mounted
 ```
 
-- **Running now** names the job, what it does now, and restic's last progress line from the job's log. When a command
-  holds the lock (a `restic mount`, a `restore`), it names the command: the scheduled runs wait until it ends.
+- **Running now** names the job and what it does, which repository (or unit of a backup) it is on and which come
+  next, and restic's phase and last progress line, all from the job's log; the jobs the run does after it. When a
+  command holds the lock (a `restic mount`, a `restore`), it names the command: the scheduled runs wait until it ends.
 - **Backups** has a line for each source: from the drive it is on (or the Mac) to the drive or service of its
   repository. ✓ passed, ✗ failing, … running, – its drive is away, · never backed up.
 - **next** and **retry** are the scheduled run that will run the job: the first that starts after it is due (and for a

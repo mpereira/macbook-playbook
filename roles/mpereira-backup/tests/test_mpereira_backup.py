@@ -509,18 +509,48 @@ class LockAndStatusTests(Base):
 
     def test_status_names_the_running_job_its_step_and_progress(self):
         cfg = self.cfg()
-        log = self.mk('state/logs/mac.log', f'{util.iso()}   [1:04:52] 89.53%  248 / 277 snapshots\n')
+        now = util.iso()
+        log = self.mk('state/logs/mac.log', f'{now} --- mac (backup) started\n{now} mac: 2 of 3: big\n'
+                                            f'{now} restic backup --one-file-system\n'
+                                            f'{now}   [0:59] 92.90%  623332 files 121.163 GiB\n')
         lock = Lock(cfg.lock_file)
-        self.assertTrue(lock.acquire(wait=False))
+        with mock.patch.object(sys, 'argv', ['mpereira-backup', 'run']):
+            self.assertTrue(lock.acquire(wait=False))
         self.addCleanup(lock.release)
-        util.write_json(util.running_path(cfg.state_dir), {'job': 'mac', 'pid': os.getpid(), 'started': util.iso(),
+        util.write_json(util.running_path(cfg.state_dir), {'job': 'mac', 'pid': os.getpid(), 'started': now,
                                                            'step': '', 'log': log})
-        util.note_step(cfg.state_dir, 'checking mac')
         out = jobs.status(cfg)
         self.assertIn('Running now: mac, started', out)
-        self.assertIn('  checking mac', out)
-        self.assertIn('progress: 89.53%  248 / 277 snapshots', out)
+        self.assertIn('  backs up Mac → mac', out)
+        self.assertIn('  now: unit 2 of 3, big', out)
+        self.assertIn('  restic: working, 92.90%  623332 files 121.163 GiB (just now)', out)
         self.assertIn('…  Mac → mac', out)
+
+    def test_status_reads_what_a_run_without_a_running_file_does_from_the_log(self):
+        raw = self.raw()
+        raw['repositories']['other'] = dict(raw['repositories']['mac'], repository=os.path.join(self.tmp, 'repo-other'))
+        raw['repositories']['third'] = dict(raw['repositories']['mac'], repository=os.path.join(self.tmp, 'repo-third'))
+        raw['jobs']['check-data'] = {'kind': 'check', 'due': {'monthly_on': 1}, 'read_data_subset': True}
+        cfg = config.parse(raw, '<test>')
+        now = util.iso()
+        self.mk('state/logs/check-data.log',
+                f'{now} --- check-data (check) started\n'
+                f'{now} restic check --read-data-subset 12/12\n'
+                f'{now}   no errors were found\n'
+                f'{now} restic exited with 0\n'
+                f'{now} restic check --read-data-subset 12/12\n'
+                f'{now}   load indexes\n'
+                f'{now}   check snapshots, trees and blobs\n'
+                f'{now}   [2:59] 24.19%  67 / 277 snapshots\n')
+        lock = Lock(cfg.lock_file)
+        with mock.patch.object(sys, 'argv', ['mpereira-backup', '--config', '/x/config.json', 'run']):
+            self.assertTrue(lock.acquire(wait=False))
+        self.addCleanup(lock.release)
+        out = jobs.status(cfg)
+        self.assertIn('Running now: check-data, started', out)
+        self.assertIn('reads part', out)
+        self.assertIn('  now: other, 2 of 3; then third', out)
+        self.assertIn('  restic: check snapshots, trees and blobs, 24.19%  67 / 277 snapshots (just now)', out)
 
     def test_status_names_another_command_that_holds_the_lock(self):
         cfg = self.cfg()
@@ -539,7 +569,7 @@ class LockAndStatusTests(Base):
             self.assertTrue(lock.acquire(wait=False))
         self.addCleanup(lock.release)
         out = jobs.status(cfg)
-        self.assertRegex(out, r'Running now: the scheduled run \(PID \d+\), on its current job since \d\d:\d\d')
+        self.assertRegex(out, r'Running now: a run \(PID \d+\), between two jobs')
         self.assertNotIn('wait until it ends', out)
 
     def test_the_running_file_goes_when_the_job_ends(self):
