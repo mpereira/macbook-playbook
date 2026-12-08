@@ -441,10 +441,10 @@ still pauses.
 ```text
 mpereira-backup, Tue 8 Dec 14:20
 
-Running now: check-data, started 14:29 (24 min ago)
+Running now: check-data, started 14:29 (33 min ago); ends ~16:11 (in 1 h 8 min)
   checks that each repository is whole (mac, offsite, tankette), and reads part 12 of 12 of its data
   now: mac (on tank), 1 of 3; then offsite, tankette
-  restic: check snapshots, trees and blobs, 28.52%  79 / 277 snapshots (just now)
+  restic: check snapshots, trees and blobs, 47.65%  132 / 277 snapshots (just now); this step ends ~15:37 (in 35 min)
   after it: health
 
 Backups
@@ -472,7 +472,12 @@ Drives: tank mounted · tankette mounted
 ```
 
 - **Running now** names the job and what it does, which repository (or unit of a backup) it is on and which come
-  next, and restic's phase and last progress line, all from the job's log; the jobs the run does after it. When a
+  next, and restic's phase and last progress line, all from the job's log; the jobs the run does after it.
+- **ends** are estimates. A step ends when restic says (a backup prints an ETA), or at the pace it has kept (a check:
+  its time so far divided by the share done). A check ends when each repository still to check has taken as long as
+  the last time this check passed on it; a repository it never checked leaves it unknown, and status says so. Another
+  job ends when its last five runs that passed took, the middle one. A repository that fails at once (a lock) ends
+  sooner than its estimate. When a
   command holds the lock (a `restic mount`, a `restore`), it names the command: the scheduled runs wait until it ends.
 - **Backups** has a line for each source: from the drive it is on (or the Mac) to the drive or service of its
   repository. ✓ passed, ✗ failing, … running, – its drive is away, · never backed up.
