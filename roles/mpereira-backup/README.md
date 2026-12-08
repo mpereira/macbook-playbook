@@ -352,7 +352,7 @@ a `restore` or a `mount` keeps scheduled jobs and `eject` waiting while it runs.
 | Command | What it does |
 |---|---|
 | `mpereira-backup run [JOB…] [--force]` | runs the jobs that are due (all, or those named), or all of them with `--force`. What launchd starts |
-| `mpereira-backup status` | the drives, each source's last backup and reminder limit, and each job's last success, result, and next due time |
+| `mpereira-backup status` | what runs now and how far it is; each backup as "from → to" with its last backup and next run; each check and other job; the problems (restic locks with the command that removes them, failing jobs); the drives: [status](#status) |
 | `mpereira-backup backup REPO [--continue] [--source NAME]… [-- ARGS]` | backs up a repository now. `--continue` skips the snapshots that the last, stopped backup finished. `-- --dry-run` passes arguments to `restic backup` |
 | `mpereira-backup forget REPO [--dry-run]` | removes the snapshots that the retention rules do not keep. The data stays until `prune` |
 | `mpereira-backup prune REPO [-- ARGS]` | deletes the data of forgotten snapshots, for good |
@@ -404,7 +404,21 @@ launchd starts `mpereira-backup run` every hour, when the Mac starts, and when a
 1. Goes through the jobs by kind (backups, `copy-media`, checks, `health`), and runs each that is due.
 2. Takes the lock for each job. If a command or a job holds it, the rest wait for the next run.
 3. Skips a job whose drive is away. A skip is not a failure, and the job is due again at the next run.
-4. Records each result in `STATE_DIR/state.json`, and each source's last backup.
+4. Records each result in `STATE_DIR/state.json`, and each source's last backup. While a job runs,
+   `STATE_DIR/running.json` names it and what it does now, for `status`.
+
+**A job that failed** is due again at once. A backup tries again at each run. A check tries again a day after it
+failed, and only on the repositories that failed: the others passed in this period and are not checked again. Each
+try of `check-data` downloads a twelfth of the B2 repository, and a cause that is still there fails it again at once.
+In December 2026, a stale lock on the portable disk failed `check-data` every hour for five days, and each of 87 tries
+downloaded a twelfth of the B2 repository again. `mpereira-backup run JOB --force` tries a job now.
+
+**restic locks.** restic locks a repository while it works on it, and a restic that crashes, or a Mac that restarts or
+runs out of disk space, leaves the lock behind. restic then refuses every backup and check of that repository (exit
+11). When restic refuses because of a lock that a restic on this Mac made, in a process that is gone, the job runs
+`restic unlock` and runs restic again. `unlock` removes only the locks that restic itself sees as stale, so a lock of a
+restic that still runs stays. Any other lock (a restic that runs, another computer) stays and fails the job: the job
+records who holds it and since when, and `status` shows it with the command that removes it.
 
 **Notifications:**
 
@@ -421,6 +435,50 @@ folders. Only the sources backed up count as backed up, so the reminders tell yo
 **Pause.** `mpereira-backup pause REASON` writes `STATE_DIR/PAUSED`. Any file in `pause_files` pauses too, so another
 tool can pause the backups while it changes a drive. `resume` removes `PAUSED`, and says if a `pause_files` file
 still pauses.
+
+## status
+
+```text
+mpereira-backup, Tue 8 Dec 14:20
+
+Running now: check, started 13:04 (68 min ago)
+  checking tankette
+  progress: 90.61%  251 / 277 snapshots (1 min ago)
+  then: check-data, health
+
+Backups
+  ✓  Mac  → tank      1 h ago      every hour               next ~15:03
+  ✗  tank → B2        16 days ago  daily at 02:00           retry ~15:03
+  ✗  Mac  → B2        4 days ago   daily at 02:00           OVERDUE (reminder after 3 days), retry ~15:03
+  ✗  tank → tankette  21 days ago  weekly, when plugged in  retry ~15:03
+
+Checks
+  …  check       weekly              last passed 15 days ago  running now
+  ✗  check-data  monthly on the 1st  last passed 30 days ago  retry tomorrow ~13:03
+
+Other jobs
+  ✓  copy-media  monthly on the 1st  last passed 1 h ago  next Fri 1 Jan
+  ✓  health      daily at 10:00      last passed 4 h ago  next tomorrow ~10:03
+
+Problems
+  LOCKED   B2 (offsite) since 5 Dec 22:02 by restic 78306 on pluto, a process that is gone
+           blocks: tank → B2, Mac → B2, check, check-data
+           the next job that uses it removes it; to remove it now: mpereira-backup restic offsite unlock
+  FAILING  tank → tankette: only 48.4 GB free where it is, under 50.0 GB; backup stopped
+           since today 13:03
+
+Drives: tank mounted · tankette mounted
+```
+
+- **Running now** names the job, what it does now, and restic's last progress line from the job's log. When a command
+  holds the lock (a `restic mount`, a `restore`), it names the command: the scheduled runs wait until it ends.
+- **Backups** has a line for each source: from the drive it is on (or the Mac) to the drive or service of its
+  repository. ✓ passed, ✗ failing, … running, – its drive is away, · never backed up.
+- **next** and **retry** are the scheduled run that will run the job: the first that starts after it is due (and for a
+  check that failed, a day after it tried). launchd starts a run every hour after the last; the time is close, not exact.
+- **Problems** lists each restic lock once, with what it blocks and the command that removes it, and each failing job
+  that no lock explains.
+- `status` runs no restic, so it is quick, and it shows what the last runs saw.
 
 ## How a backup runs
 
@@ -909,6 +967,14 @@ has no command for this: the repairs were one-time scripts, and the lessons are 
 - Two copies of a song can differ only in their tags or cover art. To compare the music, hash the audio stream alone:
   `ffmpeg -v error -i FILE -map 0:a:0 -c copy -f md5 -`. Two files with the same audio md5 hold the same music.
   (for `dedupe albums`)
+
+**Status and failures**
+
+- A status must say what blocks a job, not only that it failed: "restic exited with 11" hid for three days that a lock
+  left by a crashed check blocked every backup to B2. Record the cause where the job fails (the lock's process, host,
+  and time), and show it with the command that fixes it. (`status`, `restic.run`)
+- A job that fails is due again at once, so a retry must be cheap. A check that downloads from B2 retried every hour
+  for five days. Retry the costly jobs once a day, and only on the parts that failed. (`check`, `check-data`)
 
 **macOS**
 

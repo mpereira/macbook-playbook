@@ -4,7 +4,9 @@ $FAKE_RESTIC_DIR/snapshots.json. A snapshot holds what its paths hold on disk wh
 in $FAKE_RESTIC_DIR/ls-missing; the paths in $FAKE_RESTIC_DIR/ls-stale have an mtime one second older. "dump" prints a
 file as it is on disk, or "corrupt" for the paths in $FAKE_RESTIC_DIR/dump-corrupt. $FAKE_RESTIC_DIR/backup-rc, if
 there, is the exit code of each backup, and each line of $FAKE_RESTIC_DIR/backup-errors is printed on stderr.
-$FAKE_RESTIC_DIR/backup-added, if there, is printed by each backup, as restic prints what it added."""
+$FAKE_RESTIC_DIR/backup-added, if there, is printed by each backup, as restic prints what it added.
+$FAKE_RESTIC_DIR/locks/NAME, where NAME is the last part of the repository's path, is a lock on that repository: its
+"PID HOST" line is what restic says of the lock, and backup, check, forget, and prune exit 11; unlock removes it."""
 import datetime
 import json
 import os
@@ -47,11 +49,24 @@ def read(name, default):
 
 
 snaps = json.loads(read('snapshots.json', '[]'))
-commands = ('backup', 'snapshots', 'ls', 'forget', 'prune', 'check', 'key', 'restore', 'find', 'dump')
+commands = ('backup', 'snapshots', 'ls', 'forget', 'prune', 'check', 'key', 'restore', 'find', 'dump', 'unlock')
 i = next((k for k, a in enumerate(args) if a in commands), None)
 if i is None:
     sys.exit(0)
 cmd, rest = args[i], args[i + 1:]
+lock_path = os.path.join(d, 'locks', os.path.basename((os.environ.get('RESTIC_REPOSITORY') or '').rstrip('/')))
+if cmd == 'unlock':
+    if os.path.exists(lock_path):
+        os.remove(lock_path)
+    sys.exit(0)
+if cmd in ('backup', 'check', 'forget', 'prune') and os.path.exists(lock_path):
+    pid, host = read(lock_path, '0 nowhere').split()[:2]
+    print('repo already locked, waiting up to 0s for the lock', file=sys.stderr)
+    print(f'unable to create lock in backend: repository is already locked exclusively by PID {pid} on {host} by me '
+          '(UID 501, GID 20)', file=sys.stderr)
+    print('lock was created at 2026-12-05 22:02:35 (62h49m19.426702s ago)', file=sys.stderr)
+    print('the `unlock` command can be used to remove stale locks', file=sys.stderr)
+    sys.exit(11)
 
 if cmd == 'snapshots':
     print(json.dumps(snaps))

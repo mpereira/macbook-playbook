@@ -127,6 +127,28 @@ class Lock:
             self.fd = None
 
 
+RUNNING = 'running.json'   # in the state folder: the job that holds the lock, and what it does now
+
+
+def running_path(state_dir: str) -> str:
+    return os.path.join(state_dir, RUNNING)
+
+
+def note_step(state_dir: str, step: str) -> None:
+    """Says in STATE/running.json what the running job does now, such as "checking offsite", for status. Only the
+    process that wrote the file, the one that holds the lock, changes it."""
+    p = running_path(state_dir)
+    try:
+        r = read_json(p, None)
+    except ValueError:
+        return
+    if not isinstance(r, dict) or r.get('pid') != os.getpid():
+        return
+    r['step'] = step
+    r['step_started'] = iso()
+    write_json(p, r)
+
+
 def mounted(mount: str) -> bool:
     """True if MOUNT is a mount point now. A folder left where a drive mounts is not one, so nothing writes into it."""
     try:

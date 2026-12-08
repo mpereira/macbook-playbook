@@ -409,8 +409,133 @@ class JobTests(Base):
 
     def test_status_prints(self):
         out = jobs.status(self.cfg())
-        self.assertIn('mac/files', out)
-        self.assertIn('Jobs', out)
+        self.assertIn('Backups', out)
+        self.assertIn(' → mac', out)
+        self.assertIn('health', out)
+
+
+class LockAndStatusTests(Base):
+    """restic locks: the dead ones are removed, the others are recorded and shown; checks retry what failed, a day later."""
+
+    def setUp(self):
+        super().setUp()
+        self.mk('files/a/1.txt', 'one')
+        self.mk('other/b/2.txt', 'two')
+
+    def raw2(self) -> dict:
+        raw = self.raw()
+        raw['repositories']['other'] = {'repository': os.path.join(self.tmp, 'repo-other'),
+                                        'password_file': '~/.config/mpb/mac.password',
+                                        'sources': [{'name': 'files', 'kind': 'folder',
+                                                     'path': os.path.join(self.tmp, 'other')}],
+                                        'retention': {'keep-daily': 7}}
+        raw['jobs']['check'] = {'kind': 'check', 'due': {'every_days': 7}}
+        return raw
+
+    def lock_repo(self, name: str, pid: int, host: str | None = None) -> None:
+        self.write(f'fake/locks/repo-{name}', f'{pid} {host or restic.this_host()}\n')
+
+    def dead_pid(self) -> int:
+        import subprocess
+        p = subprocess.Popen(['/usr/bin/true'])
+        p.wait()
+        return p.pid
+
+    def commands(self, repo: str) -> list:
+        return [c['args'] for c in self.calls() if c['repository'].endswith('repo-' + repo)
+                and not any(a in ('snapshots', 'unlock') for a in c['args'])]
+
+    def test_a_dead_lock_from_this_computer_is_removed_and_the_backup_runs(self):
+        cfg = self.cfg()
+        self.lock_repo('mac', self.dead_pid())
+        self.assertEqual(jobs.run(cfg, ['mac'], force=True), 0)
+        self.assertTrue(any('unlock' in c['args'] for c in self.calls()))
+        self.assertFalse(os.path.exists(os.path.join(self.fake, 'locks', 'repo-mac')))
+        self.assertNotIn('locks', jobs.State(cfg).data['jobs']['mac'])
+
+    def test_a_live_lock_is_kept_recorded_and_shown(self):
+        cfg = self.cfg()
+        self.lock_repo('mac', os.getpid())
+        self.assertEqual(jobs.run(cfg, ['mac'], force=True), 1)
+        self.assertFalse(any('unlock' in c['args'] for c in self.calls()))
+        j = jobs.State(cfg).data['jobs']['mac']
+        self.assertIn('is locked since 2026-12-05 22:02 by restic', j['message'])
+        self.assertEqual(j['locks'][0]['pid'], os.getpid())
+        self.assertTrue(j['locks'][0]['exclusive'])
+        out = jobs.status(cfg)
+        self.assertIn('LOCKED', out)
+        self.assertIn('a process that still runs', out)
+        self.assertIn('mpereira-backup restic mac unlock', out)
+        self.assertIn('blocks: ', out)
+
+    def test_a_lock_from_another_computer_is_kept(self):
+        cfg = self.cfg()
+        self.lock_repo('mac', self.dead_pid(), 'elsewhere')
+        self.assertEqual(jobs.run(cfg, ['mac'], force=True), 1)
+        self.assertFalse(any('unlock' in c['args'] for c in self.calls()))
+        self.assertIn('if no restic runs on elsewhere', jobs.status(cfg))
+
+    def test_a_failed_check_retries_a_day_later_and_only_where_it_failed(self):
+        cfg = config.parse(self.raw2(), '<test>')
+        self.lock_repo('other', os.getpid())
+        self.assertEqual(jobs.run(cfg, ['check']), 1)
+        st = jobs.State(cfg)
+        self.assertIn('other (locked)', st.data['jobs']['check']['message'])
+        self.assertEqual(list(st.data['jobs']['check']['passed']), ['mac'])
+        self.assertEqual(len(self.commands('mac')), 1)
+        self.assertEqual(jobs.run(cfg, ['check']), 0)   # not again within a day
+        self.assertEqual(len(self.commands('other')), 1)
+        self.assertIn('retry tomorrow', jobs.status(cfg))
+        st = jobs.State(cfg)
+        day_ago = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=25)).isoformat(timespec='seconds')
+        st.job('check')['last_attempt'] = day_ago
+        st.save()
+        os.remove(os.path.join(self.fake, 'locks', 'repo-other'))
+        self.assertEqual(jobs.run(cfg, ['check']), 0)
+        self.assertEqual(len(self.commands('mac')), 1)     # passed in this period: not checked again
+        self.assertEqual(len(self.commands('other')), 2)
+        j = jobs.State(cfg).data['jobs']['check']
+        self.assertEqual(j['result'], 'ok')
+        self.assertNotIn('passed', j)
+        self.assertIn('checked other, mac', j['message'])
+
+    def test_a_failed_backup_retries_at_the_next_run(self):
+        cfg = self.cfg()
+        self.lock_repo('mac', os.getpid())
+        self.assertEqual(jobs.run(cfg, ['mac']), 1)
+        n = len(self.commands('mac'))
+        self.assertEqual(jobs.run(cfg, ['mac']), 1)
+        self.assertEqual(len(self.commands('mac')), n + 1)
+
+    def test_status_names_the_running_job_its_step_and_progress(self):
+        cfg = self.cfg()
+        log = self.mk('state/logs/mac.log', f'{util.iso()}   [1:04:52] 89.53%  248 / 277 snapshots\n')
+        lock = Lock(cfg.lock_file)
+        self.assertTrue(lock.acquire(wait=False))
+        self.addCleanup(lock.release)
+        util.write_json(util.running_path(cfg.state_dir), {'job': 'mac', 'pid': os.getpid(), 'started': util.iso(),
+                                                           'step': '', 'log': log})
+        util.note_step(cfg.state_dir, 'checking mac')
+        out = jobs.status(cfg)
+        self.assertIn('Running now: mac, started', out)
+        self.assertIn('  checking mac', out)
+        self.assertIn('progress: 89.53%  248 / 277 snapshots', out)
+        self.assertIn('…  Mac → mac', out)
+
+    def test_status_names_another_command_that_holds_the_lock(self):
+        cfg = self.cfg()
+        lock = Lock(cfg.lock_file)
+        with mock.patch.object(sys, 'argv', ['mpereira-backup', 'restic', 'mac', 'mount', '/x']):
+            self.assertTrue(lock.acquire(wait=False))
+        self.addCleanup(lock.release)
+        out = jobs.status(cfg)
+        self.assertIn('Running now: mpereira-backup restic mac mount /x (PID', out)
+        self.assertIn('the scheduled runs wait until it ends', out)
+
+    def test_the_running_file_goes_when_the_job_ends(self):
+        cfg = self.cfg()
+        self.assertEqual(jobs.run(cfg, ['mac'], force=True), 0)
+        self.assertFalse(os.path.exists(util.running_path(cfg.state_dir)))
 
 
 class IngestTests(Base):
