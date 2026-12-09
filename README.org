@@ -416,7 +416,11 @@ TODO:
        - example/widgets
      #+end_src
 
-     Run =make provision= and start a Codex chat with /Approve for me/ selected.
+     On a Mac with Codex and Converge already installed, run
+     =make provision ARGS="--tags private-pr-reviews"=. This refreshes the
+     playbook-maintained skills and the policy while preserving your installed
+     reviewer settings. Full provisioning also writes the inventory's reviewer
+     defaults. Start a Codex chat with /Approve for me/ selected.
      Converge's =--configured-pr= code review reads the provider and model from
      =~/.agents/converge.json= on each round. Changing that primary reviewer
      changes the service that receives private source for the listed repos.

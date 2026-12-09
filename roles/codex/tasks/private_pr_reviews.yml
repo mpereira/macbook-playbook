@@ -41,15 +41,25 @@
         mode: '0700'
 
 - name: Manage the private PR extension to the full Codex policy
+  vars:
+    config_file: "{{ home_directory }}/.codex/config.toml"
+    header: '(?m)^[ \t]*\[[ \t]*(?:auto_review|"auto_review"|''auto_review'')[ \t]*\][ \t]*(?:#.*)?$'
+    has_table: "{{ config_file is file and lookup('file', config_file) is search(header) }}"
+    policy: "{{ lookup('template', 'private-pr-policy.md.j2') if codex_private_pr_repositories else '' }}"
+    key: "{{ 'policy' if has_table else 'auto_review.policy' }}"
+    verify_policy: >-
+      assert hashlib.sha256(config['auto_review']['policy'].encode()).hexdigest() == '{{ policy | hash("sha256") }}'
   blockinfile:
-    path: "{{ home_directory }}/.codex/config.toml"
+    path: "{{ config_file }}"
     marker: "# {mark} macbook-playbook private PR review policy"
-    insertbefore: BOF
+    insertbefore: "{{ omit if has_table else 'BOF' }}"
+    insertafter: "{{ header if has_table else omit }}"
     create: "{{ codex_private_pr_repositories | length > 0 }}"
     state: "{{ 'present' if codex_private_pr_repositories else 'absent' }}"
-    block: >-
-      {{ 'auto_review.policy = ' + (lookup('template', 'private-pr-policy.md.j2') | to_json(ensure_ascii=False))
-         if codex_private_pr_repositories else '' }}
+    block: "{{ key + ' = ' + (policy | to_json(ensure_ascii=False)) if codex_private_pr_repositories else '' }}"
     mode: "{{ '0600' if codex_private_pr_repositories else omit }}"
     validate: >-
-      {{ ansible_playbook_python }} -c "import sys,tomllib; tomllib.load(open(sys.argv[1],'rb'))" %s
+      {{ ansible_playbook_python }} -c "import hashlib,sys,tomllib; config=tomllib.load(open(sys.argv[1],'rb'));
+      {{ verify_policy if codex_private_pr_repositories else '' }}" %s
+  diff: false
+  when: codex_private_pr_repositories | length > 0 or config_file is file

@@ -219,13 +219,23 @@ def configured_pr_base(url: str, workdir: str, head: str) -> str:
     if (pr["url"].lower() != url.lower() or pr["state"] != "OPEN" or pr["isCrossRepository"] is not False
             or pr["headRefOid"] != head or not re.fullmatch("[0-9a-f]{40}", pr["baseRefOid"])):
         raise ValueError("expected the pushed head of an open, same-repository pull request")
-    return pr["baseRefOid"]
+    base = pr["baseRefOid"]
+    if ref_exists(workdir, base):
+        return base
+    # The PR fork point is reachable from its head even when the local base branch is stale.
+    fork_point = subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", f"repos/{repo}/compare/{base}...{head}",
+         "--jq", ".merge_base_commit.sha"], cwd=workdir, text=True,
+    ).strip()
+    if not re.fullmatch("[0-9a-f]{40}", fork_point):
+        raise ValueError("GitHub did not return the merge base of the verified PR commits")
+    return fork_point
 
 
-def configured_pr_history(args) -> tuple[Path | None, dict]:
+def configured_pr_history(args, repo_root: Path) -> tuple[Path | None, dict]:
     """The PR cannot supply session pointers or redirect a reply to another file."""
     directory = args.out.resolve()
-    if directory.is_relative_to(Path(args.workdir).resolve()):
+    if directory.is_relative_to(repo_root.resolve()):
         raise ValueError("use a private artifact directory outside the reviewed checkout")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
@@ -798,7 +808,7 @@ def git_output(workdir: str, *args: str) -> str:
 
 def ref_exists(workdir: str, ref: str) -> bool:
     try:
-        git_output(workdir, "rev-parse", "--verify", "--quiet", ref)
+        git_output(workdir, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
     except RuntimeError:
         return False
     return True
@@ -892,6 +902,16 @@ class SelfTest(unittest.TestCase):
                   self.assertRaises(ValueError)):
                 configured_pr_base(url, "/checkout", "a" * 40)
 
+    def test_configured_pr_resolves_a_stale_base_without_mutating_the_checkout(self) -> None:
+        url = "https://github.com/example/widgets/pull/5"
+        pr = dict(url=url, state="OPEN", isCrossRepository=False, headRefOid="a" * 40, baseRefOid="b" * 40)
+        with (mock.patch(f"{__name__}.git_output", return_value="git@github.com:example/widgets.git"),
+              mock.patch(f"{__name__}.ref_exists", return_value=False),
+              mock.patch("subprocess.check_output", side_effect=[json.dumps(pr), "c" * 40]) as gh):
+            self.assertEqual(configured_pr_base(url, "/checkout", "a" * 40), "c" * 40)
+            self.assertIn(f"repos/example/widgets/compare/{pr['baseRefOid']}...{pr['headRefOid']}",
+                          gh.call_args.args[0])
+
     def test_configured_pr_rejects_overrides_and_stops_on_quota(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
@@ -921,22 +941,22 @@ class SelfTest(unittest.TestCase):
             root = Path(name)
             args = argparse.Namespace(workdir=str(root / "checkout"), out=root / "artifacts",
                                       round_num=1, reply=None, configured_pr="https://github.com/example/widgets/pull/5")
-            self.assertEqual(configured_pr_history(args), (None, {}))
+            self.assertEqual(configured_pr_history(args, root / "checkout"), (None, {}))
             args.round_num = 2
             prior = args.out / "round-1.json"
             meta = {"configured_pr": args.configured_pr}
             prior.write_text(json.dumps({"meta": meta}))
-            self.assertEqual(configured_pr_history(args), (prior.resolve(), meta))
+            self.assertEqual(configured_pr_history(args, root / "checkout"), (prior.resolve(), meta))
             args.reply = root / "unrelated"
             with self.assertRaises(ValueError):
-                configured_pr_history(args)
+                configured_pr_history(args, root / "checkout")
             args.reply = None
             args.configured_pr += "1"
             with self.assertRaises(ValueError):
-                configured_pr_history(args)
+                configured_pr_history(args, root / "checkout")
             (args.out / "reply-1.md").symlink_to(root / "unrelated")
             with self.assertRaises(ValueError):
-                configured_pr_history(args)
+                configured_pr_history(args, root / "checkout")
 
     def test_explicit_reviewer_with_model_and_fallback(self) -> None:
         chain = build_candidate_chain(
@@ -1280,8 +1300,9 @@ def main(argv: list[str] | None = None) -> int:
     prior_meta = {}
     if args.configured_pr is not None:
         try:
-            prior_path, prior_meta = configured_pr_history(args)
-        except (ValueError, KeyError, TypeError, OSError) as error:
+            repo_root = Path(git_output(args.workdir, "rev-parse", "--show-toplevel").strip())
+            prior_path, prior_meta = configured_pr_history(args, repo_root)
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
             ap.error(f"invalid review artifacts: {error}")
     else:
         args.out.mkdir(parents=True, exist_ok=True)
@@ -1308,7 +1329,7 @@ def main(argv: list[str] | None = None) -> int:
         sess_path = session_file(args.out, provider, args.tag)
         existing_session = None
         if args.configured_pr is not None:
-            if prior_meta.get("reviewer") == provider and prior_meta.get("model") == model:
+            if prior_meta.get("reviewer") == provider and prior_meta.get("configured_model") == model:
                 existing_session = prior_meta["session_id"]
         elif args.round_num > 1 and sess_path.is_file():
             existing_session = sess_path.read_text(encoding="utf-8").strip()
@@ -1378,6 +1399,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.configured_pr is not None:
             payload["meta"]["configured_pr"] = args.configured_pr
+            payload["meta"]["configured_model"] = model
         out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         latest_round_pointer(args.out, args.tag).write_text(
             str(out_path.resolve()) + "\n", encoding="utf-8"

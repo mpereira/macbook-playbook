@@ -134,12 +134,14 @@
 
 # --- Locally maintained skills: copy from this role ------------------------
 - name: Ensure locally-maintained skill directories exist
+  tags: [private-pr-reviews]
   file:
     path: "{{ home_directory }}/.agents/skills/{{ item }}"
     state: directory
   loop: "{{ agent_skills_local }}"
 
 - name: Install locally-maintained skills
+  tags: [private-pr-reviews]
   copy:
     src: "{{ item }}/"
     dest: "{{ home_directory }}/.agents/skills/{{ item }}/"
