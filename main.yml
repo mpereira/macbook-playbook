@@ -345,6 +345,9 @@
     - role: cursorcerer
       tags: [desktop-applications, brew-cask-pkg, cursorcerer]
 
+    - role: crisp
+      tags: [desktop-applications, brew-cask-pkg, crisp]
+
     - role: maccy
       tags: [desktop-applications, brew-cask-pkg, maccy]
 
