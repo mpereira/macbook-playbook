@@ -3,3 +3,7 @@
   homebrew_cask:
     name: codex
     state: latest
+
+- name: Manage the configured PR review policy
+  import_tasks: private_pr_reviews.yml
+  tags: [private-pr-reviews]

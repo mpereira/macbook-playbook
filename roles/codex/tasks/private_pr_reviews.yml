@@ -1,0 +1,55 @@
+---
+- name: Verify the private PR repository list
+  assert:
+    that:
+      - (codex_private_pr_repositories | type_debug) == 'list'
+      - codex_private_pr_repositories | reject('string') | list | length == 0
+      - codex_private_pr_repositories | reject('match', '^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+\Z') | list | length == 0
+
+- name: Load the full bundled policy for this Codex release
+  when: codex_private_pr_repositories | length > 0
+  block:
+    - name: Identify the installed Codex CLI
+      command: codex --version
+      register: codex_release
+      changed_when: false
+      check_mode: false
+
+    - name: Require an official stable Codex version
+      assert:
+        that:
+          - codex_release.stdout is match('^codex-cli [0-9]+\.[0-9]+\.[0-9]+\Z')
+
+    - name: Read the release's bundled Auto-review policy
+      uri:
+        url: "https://raw.githubusercontent.com/openai/codex/rust-v{{ codex_release.stdout.split()[1] }}/codex-rs/prompts/templates/guardian/policy.md"
+        return_content: true
+      register: codex_bundled_policy
+      check_mode: false
+
+    - name: Check that the release returned its security policy
+      assert:
+        that:
+          - "'## Environment Profile' in codex_bundled_policy.content"
+          - "'### Data Exfiltration' in codex_bundled_policy.content"
+          - "'### Destructive Actions' in codex_bundled_policy.content"
+
+    - name: Create the Codex config directory
+      file:
+        path: "{{ home_directory }}/.codex"
+        state: directory
+        mode: '0700'
+
+- name: Manage the private PR extension to the full Codex policy
+  blockinfile:
+    path: "{{ home_directory }}/.codex/config.toml"
+    marker: "# {mark} macbook-playbook private PR review policy"
+    insertbefore: BOF
+    create: "{{ codex_private_pr_repositories | length > 0 }}"
+    state: "{{ 'present' if codex_private_pr_repositories else 'absent' }}"
+    block: >-
+      {{ 'auto_review.policy = ' + (lookup('template', 'private-pr-policy.md.j2') | to_json(ensure_ascii=False))
+         if codex_private_pr_repositories else '' }}
+    mode: "{{ '0600' if codex_private_pr_repositories else omit }}"
+    validate: >-
+      {{ ansible_playbook_python }} -c "import sys,tomllib; tomllib.load(open(sys.argv[1],'rb'))" %s
