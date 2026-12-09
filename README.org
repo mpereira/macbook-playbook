@@ -705,7 +705,9 @@ TODO:
        It also limits writes to the working directory, a temporary directory,
        and the paths in =claude_sandbox_writable_paths=, including package
        caches. In =group_vars/all=, =claude_sandbox_extra_writable_paths=
-       adds the build workspace at =/Volumes/tankette/mpereira-org-workspace=.
+       adds the build workspace at =/Volumes/tankette/mpereira-org-workspace=
+       and mpereira-org's Rust build queue in
+       =/private/tmp/mpereira-rust-dev-<uid>=.
        The private vars file can replace this list.
        Claude can't retry a blocked command outside the sandbox,
        and Claude Code refuses to start if the sandbox is unavailable.
@@ -755,6 +757,18 @@ TODO:
 
      Run =/status= in Claude Code and check that =Setting sources= lists
      =Enterprise managed settings (file)=.
+**** Links folders to other places
+     The =symlinks= role creates the symbolic links in =symlinks=, each a
+     =path= and a =target=, and the folder that holds each path. A target may
+     be on a volume that is not mounted: the link works once it is. An empty
+     folder at a path is replaced, and a folder with files in it stops the
+     role.
+
+     =group_vars/all= links =~/Library/Caches/mpereira-org/rust-targets= to
+     =/Volumes/tankette/mpereira-org-workspace/targets=. mpereira-org keeps each
+     worktree's Rust build output under that folder when it exists, so the
+     builds fill the external volume instead of the internal disk.
+
 **** Upgrades OpenZFS without touching imported pools
      The =openzfs= role installs the [[https://github.com/openzfsonosx/openzfs-fork/releases][OpenZFS on OS X]] release set in
      =openzfs_version= in =roles/openzfs/defaults/main.yml=, using the Homebrew
