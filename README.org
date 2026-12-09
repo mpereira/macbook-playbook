@@ -332,6 +332,7 @@ TODO:
      - [[https://chatgpt.com/][ChatGPT]]
      - [[https://claude.com/][Claude]]
      - [[https://getcleanshot.com/][CleanShot X]]
+     - [[https://crispmac.app/][Crisp]]
      - [[http://doomlaser.com/cursorcerer-hide-your-cursor-at-will/][Cursorcerer]]
      - [[https://daisydiskapp.com/][DaisyDisk]]
      - [[https://kapeli.com/dash][Dash]]
