@@ -1,0 +1,17 @@
+---
+- name: Create the folder that holds each symbolic link
+  file:
+    path: "{{ item.path | dirname }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ symlinks }}"
+
+# force creates a link whose target is missing, such as a folder on an external
+# volume that is unplugged. It replaces an empty folder, never one with files.
+- name: Create each symbolic link
+  file:
+    path: "{{ item.path }}"
+    src: "{{ item.target }}"
+    state: link
+    force: true
+  loop: "{{ symlinks }}"

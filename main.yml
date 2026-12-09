@@ -100,6 +100,9 @@
     - role: dotemacs
       tags: [configuration, dotemacs]
 
+    - role: symlinks
+      tags: [configuration, symlinks]
+
     # IMPORTANT #################################################################
 
     - role: build-emacs
