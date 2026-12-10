@@ -149,8 +149,9 @@ claude_sandbox_all_excluded_commands: "{{ claude_sandbox_excluded_commands + cla
 claude_user_instructions: ""
 
 # The permission rules in claude_managed_settings.permissions.allow come from
-# the three lists below, one per kind of rule. Each list holds bare values, and
-# claude_managed_settings wraps them in the rule syntax.
+# the three lists below, one per kind of rule. The domains and the commands are
+# bare values, which claude_managed_settings wraps in the rule syntax. The tools
+# are whole rules.
 
 # Hosts that Claude's WebFetch tool fetches from without a permission prompt.
 # Each one becomes a WebFetch(domain:...) rule. Claude Code also builds the
