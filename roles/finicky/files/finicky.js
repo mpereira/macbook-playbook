@@ -1,5 +1,5 @@
 export default {
-  defaultBrowser: "Google Chrome",
+  defaultBrowser: "Safari",
   rewrite: [
     {
       match: url =>

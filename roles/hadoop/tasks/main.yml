@@ -1,5 +1,0 @@
----
-- name: Install hadoop
-  homebrew:
-    name: hadoop
-    state: latest

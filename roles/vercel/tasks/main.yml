@@ -4,4 +4,3 @@
     name: vercel
     state: latest
     global: yes
-  become: yes

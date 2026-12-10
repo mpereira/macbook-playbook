@@ -1,4 +1,0 @@
-- name: Install bottle
-  pip:
-    name: bottle
-    extra_args: --user

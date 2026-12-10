@@ -1,6 +1,0 @@
----
-- name: Install ktlint
-  get_url:
-    url: "https://github.com/pinterest/ktlint/releases/latest/download/ktlint"
-    mode: 0755
-    dest: /usr/local/bin/ktlint

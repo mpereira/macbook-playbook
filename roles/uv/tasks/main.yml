@@ -1,0 +1,6 @@
+---
+# uv installs the Python each project pins, so no Python is installed here.
+- name: Install uv
+  homebrew:
+    name: uv
+    state: latest

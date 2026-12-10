@@ -1,5 +1,0 @@
----
-- name: Install mpc
-  homebrew:
-    name: mpc
-    state: latest

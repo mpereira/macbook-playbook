@@ -1,5 +1,0 @@
----
-- name: Install gnuplot
-  homebrew:
-    name: gnuplot
-    state: latest

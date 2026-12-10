@@ -1,5 +1,0 @@
----
-- name: Install htop
-  homebrew:
-    name: htop
-    state: latest

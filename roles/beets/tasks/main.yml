@@ -1,5 +1,0 @@
----
-- name: Install beets
-  pip:
-    name: beets
-    extra_args: --user

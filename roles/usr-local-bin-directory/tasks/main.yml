@@ -1,0 +1,9 @@
+---
+# touch-id-secret, mpereira-backup and terraform install their commands here,
+# and a new Apple silicon Mac doesn't have the folder.
+- name: Ensure that the /usr/local/bin directory exists
+  file:
+    path: /usr/local/bin
+    state: directory
+    owner: "{{ user }}"
+  become: yes

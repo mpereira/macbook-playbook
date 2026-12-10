@@ -1,5 +1,6 @@
 ---
+# Homebrew's clojure depends on openjdk, so this also installs Java.
 - name: Install Clojure
   homebrew:
-    name: clojure/tools/clojure
+    name: clojure
     state: latest

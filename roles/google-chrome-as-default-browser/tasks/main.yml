@@ -1,3 +1,0 @@
----
-- name: Make Google Chrome the default browser
-  command: defaultbrowser chrome

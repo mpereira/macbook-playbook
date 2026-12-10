@@ -1,5 +1,0 @@
----
-- name: Install gifsicle
-  homebrew:
-    name: gifsicle
-    state: present

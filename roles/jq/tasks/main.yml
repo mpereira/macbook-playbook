@@ -1,6 +1,5 @@
 ---
-- name: Download and install jq binary
-  get_url:
-    url: https://github.com/stedolan/jq/releases/latest/download/jq-osx-amd64
-    dest: /usr/local/bin/jq
-    mode: u+x
+- name: Install jq
+  homebrew:
+    name: jq
+    state: latest

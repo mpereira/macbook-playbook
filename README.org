@@ -8,16 +8,8 @@
 Install all your applications and configure everything the way you like it with one command.
 
 TODO:
-- add brew to path when installing. (/opt/homebrew/bin)
-- add GitHub to known hosts: ssh-keyscan -t rsa github.com >> ~/.ssh/known_hosts
+- add GitHub to known hosts, with keys from GitHub's published list
 - unencrypt and add SSH key to ssh session
-- figure out Emacs symbolic link internal directory
-- make caps lock -> ESC remapping work
-- install insta360 link ap
-- wait 1s after install spotify and steam
-- GraalVM on apple silicon?
-- kubectl-krew isn't available right after installing
-- launch BTT on startup, load configuration and license
 - symlink id_rsa to mpereira@pluto SSH key
 - turn on dictation
 
@@ -31,42 +23,31 @@ TODO:
 - [[#bootstrap-machine-make-bootstrap][Bootstrap machine (make bootstrap)]]
   - [[#install-developer-tools-xcode-select][Install Developer Tools (xcode-select)]]
   - [[#clone-repository][Clone repository]]
-  - [[#give-terminaliterm2emacsetc-assistive-access][Give Terminal/iTerm2/Emacs/etc. assistive access]]
+  - [[#give-the-terminal-assistive-access][Give the terminal assistive access]]
   - [[#secrets][Secrets]]
   - [[#prepare-machine-to-run-the-ansible-playbooks][Prepare machine to run the Ansible playbooks]]
 - [[#configure-machine-make-provision][Configure machine (make provision)]]
   - [[#provision-machine][Provision machine]]
   - [[#manual-steps-post-make-provision][Manual steps post make provision]]
     - [[#change-keyboard-layout-to-us-international][Change keyboard layout to U.S. international]]
-    - [[#istat-menus][iStat Menus]]
-    - [[#pdf-expert][PDF Expert]]
-    - [[#bettertouchtool][BetterTouchTool]]
-    - [[#terminal][Terminal]]
-      - [[#preferences--profiles--pro--font][Preferences > Profiles > Pro > Font]]
     - [[#system-preferences--security--privacy--privacy--accessibility][System Preferences > Security & Privacy > Privacy > Accessibility]]
     - [[#system-preferences--keyboard--shortcuts--mission-control][System Preferences > Keyboard > Shortcuts > Mission Control]]
 - [[#roles][Roles]]
   - [[#installs][Installs]]
     - [[#desktop-applications][Desktop Applications]]
     - [[#agent-skills][Agent skills]]
-    - [[#text-editors][Text Editors]]
+    - [[#text-editor][Text Editor]]
     - [[#configuration][Configuration]]
     - [[#programming-languages][Programming Languages]]
-    - [[#multimedia][Multimedia]]
     - [[#fonts][Fonts]]
-    - [[#browser-plugins][Browser Plugins]]
-    - [[#virtualization-provisioning-containers-and-system-tools][Virtualization, Provisioning, Containers and System Tools]]
-    - [[#package-managers-and-build-tools][Package Managers and Build Tools]]
+    - [[#system-tools][System Tools]]
+    - [[#build-tools][Build Tools]]
     - [[#shell][Shell]]
     - [[#programming-utilities][Programming Utilities]]
-    - [[#data-systems][Data Systems]]
-    - [[#configuration-monitoring-and-debugging][Configuration, Monitoring and Debugging]]
-    - [[#document-processors-and-plotting][Document Processors and Plotting]]
     - [[#markup-tools][Markup Tools]]
     - [[#command-line-tools][Command line tools]]
     - [[#security][Security]]
     - [[#gnu-command-line-tools][GNU Command Line Tools]]
-    - [[#miscellaneous][Miscellaneous]]
   - [[#configures][Configures]]
     - [[#routes-links-with-finicky][Routes links with Finicky]]
     - [[#restricts-claude-code-file-writes][Restricts Claude Code file writes]]
@@ -75,7 +56,6 @@ TODO:
     - [[#touch-id-for-ssh][Touch ID for SSH]]
     - [[#touch-id-secrets][Touch ID secrets]]
     - [[#puts-ssh-keys-in-place][Puts SSH keys in place]]
-    - [[#remaps-caps-lock-to-control][Remaps Caps-Lock to Control]]
     - [[#sets-a-simple-wallpaper-and-turns-off-the-screen-saver][Sets a simple wallpaper and turns off the screen saver]]
     - [[#can-restore-the-default-wallpaper-and-screen-saver][Can restore the default wallpaper and screen saver]]
     - [[#restic-repository-passwords][Restic repository passwords]]
@@ -84,10 +64,10 @@ TODO:
    :END:
 
 ** Tested on
-   I've been using =macbook-playbook= since 2013. I've used it on at least eight
-   MacBook Pros with different macOS versions. As of May 2023 I use it on my
-   personal 16" 2023 Macbook Pro with Ventura installed and on my work 16" 2019
-   Macbook Pro with Monterey installed.
+   I've been using =macbook-playbook= since 2013, on at least nine MacBook Pros
+   with different macOS versions. It now supports only Apple silicon Macs, with
+   Homebrew in =/opt/homebrew=. As of December 2026 I use it on a MacBook Pro
+   with macOS 27.
 
    Please open an issue if you're trying this out and bump into anything.
 
@@ -100,21 +80,20 @@ TODO:
     instructions to install the Apple Developer Tools.
 
 *** Clone repository
-    Now your machine should have =git= and =python3= installed.
+    Now your machine should have =git= installed.
 
     #+begin_src bash
     git clone https://github.com/mpereira/macbook-playbook.git
     #+end_src
 
-*** Give Terminal/iTerm2/Emacs/etc. assistive access
+*** Give the terminal assistive access
     Depending on your macOS version you will be queried or not for assistive
-    access while =make provision= runs. This is required for example to remap
-    caps lock to control.
+    access while =make provision= runs.
 
-    In case that task fails, or if you want to do it beforehand just in case, go
-    to "System Preferences > Security & Privacy > Privacy > [[https://www.howtogeek.com/297083/why-do-some-mac-apps-need-to-control-this-computer-using-accessibility-features/][Accessibility]]" and
-    add the application running =macbook-playbook= (Terminal/iTerm2/Emacs/etc.)
-    to the list.
+    In case a task fails for it, or if you want to do it beforehand just in case,
+    go to "System Settings > Privacy & Security > [[https://www.howtogeek.com/297083/why-do-some-mac-apps-need-to-control-this-computer-using-accessibility-features/][Accessibility]]" and add the
+    application running =macbook-playbook= (Terminal, Ghostty or Emacs) to the
+    list.
 
 *** Secrets
     :PROPERTIES:
@@ -151,7 +130,6 @@ TODO:
 
     These are the roles that use secrets:
     | Description                        | Secret name                      | Role            |
-    | AWS CLI credentials                | =aws_credentials_file=           | awscli          |
     | B2 application key                 | =b2_application_key=             | mpereira-backup |
     | B2 application keyID               | =b2_application_key_id=          | mpereira-backup |
     | Environment variables for dotfiles | =dotfiles_environment_yml_file=  | dotfiles        |
@@ -160,7 +138,6 @@ TODO:
     | restic mac password                | =restic_mac_password=            | mpereira-backup |
     | restic offsite password            | =restic_offsite_password=        | mpereira-backup |
     | restic tankette password           | =restic_tankette_password=       | mpereira-backup |
-    | s3cmd configuration                | =s3cmd_cfg_file=                 | s3cmd           |
 
     The ssh-keys role reads its private keys from =ssh_keys=, whose entries take
     them from vault variables of any name.
@@ -226,9 +203,9 @@ TODO:
 
 *** Prepare machine to run the Ansible playbooks
     This will:
-    1. Set up Touch ID =sudo= with password fallback (macOS 14 or later)
-    2. Install a user Python3
-    3. Install Ansible
+    1. Install Homebrew, unless it's already installed
+    2. Install Ansible with Homebrew
+    3. Set up Touch ID =sudo= with password fallback (macOS 14 or later)
 
     #+begin_src bash
     make bootstrap
@@ -244,23 +221,23 @@ TODO:
     :PROPERTIES:
     :CUSTOM_ID: provision-machine
     :END:
-    This runs all non-disabled roles in [[file:main.yml][=main.yml=]].
+    This runs all roles in [[file:main.yml][=main.yml=]].
 
     #+begin_src bash
-    make provision ARGS='--skip-tags disabled'
+    make provision
     #+end_src
 
     ~ansible-playbook~ arguments can be passed via the =ARGS= environment variable.
     For example, =--tags= can be passed so that only matching roles are run.
 
     #+begin_src bash
-    make provision ARGS='--tags google-chrome'
+    make provision ARGS='--tags ghostty'
     #+end_src
 
     =--skip-tags= can also be passed to avoid running certain roles.
 
     #+begin_src bash
-    make provision ARGS='--skip-tags disabled,unity'
+    make provision ARGS='--skip-tags mermaid-cli'
     #+end_src
 
     All role tags can be seen in [[file:main.yml][=main.yml=]].
@@ -275,7 +252,7 @@ TODO:
     from there so that previous tasks don't have to re-run.
 
     #+begin_src bash
-    make provision ARGS='--skip-tags disabled --start-at-task "Install Emacs"'
+    make provision ARGS='--start-at-task "Install Emacs"'
     #+end_src
 
     Check the [[https://docs.ansible.com/ansible/latest/user_guide/playbooks_startnstep.html][official Ansible documentation]] for more details.
@@ -294,27 +271,9 @@ TODO:
      5. Click "Add"
      6. Remove other keyboard layouts from the left column
 
-**** iStat Menus
-     1. Import license from =roles/istat-menus/files/iStat Menus Settings.ismp=
-
-**** PDF Expert
-     1. Register license
-
-**** BetterTouchTool
-     1. Register license
-
-**** Terminal
-***** Preferences > Profiles > Pro > Font
-      Set to =Hack Regular 18 pt=.
-
 **** System Preferences > Security & Privacy > Privacy > [[https://www.howtogeek.com/297083/why-do-some-mac-apps-need-to-control-this-computer-using-accessibility-features/][Accessibility]]
-     - BetterTouchTool.app
-     - Emacs-*.app
-     - MacGPT
-     - RescueTime
-     - Terminal
-     - VLC
-     - WhatsApp
+     - Emacs.app
+     - Ghostty
 
 **** System Preferences > Keyboard > Shortcuts > Mission Control
      Uncheck:
@@ -328,51 +287,20 @@ TODO:
 ** Roles
 *** Installs
 **** Desktop Applications
-     - [[https://www.android.com/filetransfer/][Android File Transfer]]
      - [[https://chatgpt.com/][ChatGPT]]
      - [[https://claude.com/][Claude]]
      - [[https://getcleanshot.com/][CleanShot X]]
      - [[https://crispmac.app/][Crisp]]
-     - [[http://doomlaser.com/cursorcerer-hide-your-cursor-at-will/][Cursorcerer]]
-     - [[https://daisydiskapp.com/][DaisyDisk]]
-     - [[https://kapeli.com/dash][Dash]]
      - [[https://dbeaver.io/][DBeaver]]
-     - [[http://mizage.com/divvy/][Divvy]]
-     - [[https://www.dropbox.com/install][Dropbox]]
-     - [[https://www.elgato.com/en/dock/support][Elgato Dock]]
-     - [[https://justgetflux.com/][f.lux]]
-     - [[https://www.mozilla.org/en-US/firefox/new][Firefox]]
      - [[https://github.com/johnste/finicky][Finicky]]
      - [[https://ghostty.org/][Ghostty]]
-     - [[https://www.google.com/chrome/index.html][Google Chrome]]
-     - [[https://photos.google.com/apps][Google Photos]]
-     - [[https://www.grammarly.com/native/mac][Grammarly]]
-     - [[https://bjango.com/mac/istatmenus/][iStat Menus]]
-     - [[https://www.cockos.com/licecap/][LICEcap]]
-     - [[https://maccy.app/][Maccy]]
+     - [[https://mitmproxy.org/][mitmproxy]]
      - [[https://obsidian.md/][Obsidian]]
-     - [[https://pdfexpert.com/][PDF Expert]]
+     - [[https://orbstack.dev/][OrbStack]]
      - [[https://www.perplexity.ai/][Perplexity]]
-     - [[https://persephone.fm/][Persephone]]
-     - [[https://www.rescuetime.com/][RescueTime]]
      - [[https://scrawl.kitlangton.com/][Scrawl]] (Apple Silicon, macOS 26 or later)
-     - [[https://www.skype.com/en/download-skype/skype-for-mac/][Skype]]
-     - [[https://slack.com/downloads/osx][Slack]]
-     - [[https://www.spotify.com/br/download/other/][Spotify]]
-     - [[http://store.steampowered.com/about/][Steam]]
      - [[https://telegram.org/][Telegram]]
-     - [[https://www.pjrc.com/teensy/loader_mac.html][Teensy Loader]]
-     - [[https://github.com/mpereira/macbook-playbook/tree/master/roles/toggle-dark-mode/files/ToggleDarkMode.app/Contents][ToggleDarkMode]]
-     - [[https://unity3d.com/get-unity/download][Unity]]
-     - [[https://docs.unity3d.com/Manual/GettingStartedInstallingHub.html][Unity Hub]]
-     - [[https://www.videolan.org/vlc/download-macosx.html][VLC]]
-     - [[https://www.whatsapp.com/download][WhatsApp]]
      - [[https://www.wireshark.org/][Wireshark]]
-     - [[https://www.xquartz.org/][XQuartz]]
-     - [[https://classic.youneedabudget.com/][YNAB]] (disabled by default, I use the online version and the application
-       binary isn't available anymore)
-     - [[https://zoom.us/][Zoom]]
-     - [[https://www.zwift.com/][Zwift]]
 
 **** Agent skills
      Managed by the =skills= role. The canonical copy of every skill lives under
@@ -429,13 +357,9 @@ TODO:
      supporting scripts and references, rather than archiving only its symlink.
      See [[https://support.claude.com/en/articles/12512180-use-skills-in-claude][Claude's skill setup instructions]].
 
-**** Text Editors
-     - [[https://emacsformacosx.com/][Emacs 28.2]]
+
+**** Text Editor
      - [[https://github.com/daviderestivo/homebrew-emacs-head][Emacs 31]]
-     - [[http://macvim-dev.github.io/macvim/][MacVim]]
-     - [[https://github.com/neovim/neovim/wiki/Installing-Neovim][Neovim]]
-     - [[https://www.jetbrains.com/rider/][Rider]]
-     - [[https://code.visualstudio.com/][VSCode]]
 
 **** Configuration
      - macOS defaults in =configure.sh=
@@ -483,214 +407,97 @@ TODO:
 
      Claude local settings are ignored through =.gitignore=.
 
-**** Programming Languages
-     - [[https://clojure.org/guides/getting_started][Clojure]]
-     - [[https://www.gnu.org/software/octave/download.html][GNU Octave]]
-     - [[https://golang.org/][Go]]
-     - [[https://docs.haskellstack.org/en/stable/README/][Haskell]]
-     - [[https://adoptopenjdk.net/][Java (AdoptOpenJDK)]]
-     - [[https://www.lua.org/download.html][Lua]]
-     - [[http://luajit.org/download.html][LuaJIT]]
-     - [[https://dotnet.microsoft.com/en-us/download/visual-studio-sdks][.NET]]
-     - [[https://nodejs.org/en/download/][Node.js 24.22.1]]
-     - [[http://www.purescript.org/][PureScript]] (disabled by default until I figure out why =stack install
-       purescript= is currently failing)
-     - [[https://www.python.org/downloads/mac-osx/][Python 3.14.4]]
-     - [[https://cran.r-project.org/bin/macosx/][R]]
-     - [[https://www.ruby-lang.org][Ruby]]
-     - [[https://www.rust-lang.org/][Rust]]
 
-**** Multimedia
-     - [[http://beets.io/][Beets]]
-     - [[http://www.ffmpegmac.net/][FFmpeg]]
-     - [[https://www.lcdf.org/gifsicle/][gifsicle]]
-     - [[https://www.imagemagick.org/][ImageMagick]]
-     - [[https://www.musicpd.org/clients/mpc/][mpc]]
-     - [[https://www.musicpd.org/download.html][mpd]]
-     - [[https://www.musicpd.org/clients/mpdscribble/][mpdscribble]]
-     - [[https://www.mpg123.de/][mpg123]]
-     - [[https://mplayerosx.ch/][mplayer]]
-     - [[https://github.com/hnarayanan/shpotify][shpotify]]
-     - [[http://taglib.org/][TagLib]]
+**** Programming Languages
+     - [[https://clojure.org/guides/getting_started][Clojure]], with the OpenJDK that Homebrew's formula depends on
+     - [[https://nodejs.org/][Node.js]]
+     - [[https://www.rust-lang.org/][Rust]], with [[https://rust-analyzer.github.io/][rust-analyzer]]
+     - [[https://docs.astral.sh/uv/][uv]], which installs the Python each project pins
 
 **** Fonts
-     - [[https://docs.microsoft.com/en-us/typography/font-list/consolas][Consolas]]
      - [[https://sourcefoundry.org/hack/][Hack]]
 
-**** Browser Plugins
-     - [[https://addons.mozilla.org/en-US/firefox/addon/adblock-plus/][Firefox Adblock Plus]]
-
-**** Virtualization, Provisioning, Containers and System Tools
-     - [[https://store.docker.com/editions/community/docker-ce-desktop-mac][Docker]] (using [[https://orbstack.dev/][OrbStack]] instead)
-     - [[https://cloud.google.com/sdk/docs/install-sdk][gcloud]]
-     - [[https://github.com/kubernetes-sigs/krew][krew]]
-     - [[https://kubernetes.io/docs/reference/kubectl/kubectl/][kubectl]]
+**** System Tools
      - [[https://macfuse.github.io/][macFUSE]]
-     - [[https://github.com/ahmetb/kubectl-tree][kubectl-tree]]
      - [[https://openzfsonosx.org/][OpenZFS]] (see [[#upgrades-openzfs-without-touching-imported-pools][Upgrades OpenZFS without touching imported pools]])
-     - [[https://orbstack.dev/][OrbStack]]
-     - [[https://www.terraform.io/][Terraform]]
-     - [[https://www.vagrantup.com/downloads.html][Vagrant]]
-     - [[https://github.com/dotless-de/vagrant-vbguest][Vagrant vagrant-vbguest plugin]]
-     - [[https://www.virtualbox.org/wiki/Downloads][VirtualBox]]
+     - [[https://www.terraform.io/][Terraform]], at the version mpereira-org requires
 
-**** Package Managers and Build Tools
-     - [[http://bundler.io/][bundler]]
+**** Build Tools
      - [[https://cmake.org/][CMake]]
-     - [[https://www.graalvm.org/][GraalVM]]
      - [[https://brew.sh/][Homebrew]]
-     - [[https://leiningen.org/][leiningen]]
-     - [[https://www.macports.org/][MacPorts]]
      - [[https://www.gnu.org/software/make/][Make]]
-     - [[https://maven.apache.org/][Maven]]
-     - [[https://www.npmjs.com/package/pulp][pulp]]
-     - [[https://github.com/robinvandernoord/uvenv][uvenv]]
-     - [[https://yarnpkg.com/][Yarn]]
 
 **** Shell
-     - [[https://github.com/babashka/babashka][Babashka]]
      - [[https://www.gnu.org/software/bash/][Bash]]
-     - [[https://fishshell.com/][fish]]
-     - [[https://github.com/oh-my-fish/plugin-foreign-env][fish-foreign-env]]
-     - [[https://www.iterm2.com/][iTerm]]
-     - [[https://github.com/tmux/tmux][tmux]]
-     - [[https://github.com/tmuxinator/tmuxinator][tmuxinator]]
-     - [[http://www.zsh.org/][Zsh]]
 
 **** Programming Utilities
-     - [[https://black.readthedocs.io/en/stable/][Black]]
      - [[https://biomejs.dev/][Biome]]
-     - [[https://clojure-lsp.github.io/clojure-lsp/][clojure-lsp]]
-     - [[https://ctags.io/][Ctags]]
-     - [[https://github.com/google/yapf][YAPF]]
-     - [[https://github.com/kkinnear/zprint][zprint]]
-     - [[https://github.com/mikefarah/yq][yq]]
-     - [[https://github.com/mvdan/sh][shfmt]]
-     - [[https://github.com/snoe/node-cljfmt][node-cljfmt]]
-     - [[https://github.com/tomnomnom/gron][gron]]
-     - [[https://ktlint.github.io/][ktlint]]
      - [[https://lefthook.dev/][lefthook]]
-     - [[https://prettier.io/][Prettier]]
-     - [[https://pyre-check.org/][Pyre]]
-     - [[https://rust-analyzer.github.io/][rust-analyzer]]
-     - [[https://www.shellcheck.net/][ShellCheck]]
-
-**** Data Systems
-     - [[http://hadoop.apache.org/][Apache Hadoop]] (disabled by default, it conflicts with the =yarn=
-       JavaScript package manager)
-
-**** Configuration, Monitoring and Debugging
-     - [[http://jmeter.apache.org/][Apache JMeter]]
-     - [[http://hisham.hm/htop/][htop]]
-     - [[https://github.com/jpr5/ngrep][ngrep]]
-     - [[https://github.com/MrRio/vtop][vtop]]
-
-**** Document Processors and Plotting
-     - [[http://www.gnuplot.info/][gnuplot]]
-     - [[http://www.tug.org/mactex/][MacTeX]]
 
 **** Markup Tools
-     - [[https://github.com/joeyespo/grip][Grip]]
-     - [[https://gohugo.io/][Hugo]]
-     - [[https://daringfireball.net/projects/markdown/][Markdown]]
      - [[https://github.com/mermaid-js/mermaid-cli][Mermaid CLI]]
-       Installed with npm, as upstream no longer supports the Homebrew formula. The role also installs the Chrome Headless Shell build that its Puppeteer pins into =~/.cache/puppeteer=, owned by the user. =make provision ARGS='--tags markdown-preview'= installs Node.js, Pandoc and Mermaid CLI for Emacs's Markdown previews.
+       Installed with npm, as upstream no longer supports the Homebrew formula. The role also installs the Chrome Headless Shell build that its Puppeteer pins into =~/.cache/puppeteer=. =make provision ARGS='--tags markdown-preview'= installs Node.js, Pandoc and Mermaid CLI for Emacs's Markdown previews.
      - [[https://pandoc.org/][Pandoc]]
-     - [[https://wkhtmltopdf.org/][wkhtmltopdf]]
 
 **** Command line tools
-     - [[https://aws.amazon.com/cli/][AWS CLI]]
      - [[https://github.com/BLAKE3-team/BLAKE3][b3sum]]
      - [[https://github.com/krodak/clickup-cli][ClickUp CLI]]
-     - [[https://github.com/kerma/defaultbrowser][defaultbrowser]]
-     - [[https://github.com/dandavison/delta][delta]]
-     - [[https://github.com/dandavison/delta][delta]]
      - [[https://github.com/moretension/duti][duti]]
      - [[https://exiftool.org/][ExifTool]]
      - [[https://git-scm.com/download/mac][git]]
      - [[https://cli.github.com/][gh]]
        The =gh= role links the legacy =~/.config/gh= path to the macOS Application Support config directory.
      - [[https://github.com/pkolaczk/fclones][fclones]]
-     - [[https://github.com/sharkdp/fd][fd]]
      - [[https://github.com/mbrt/gmailctl][gmailctl]]
        Gmail filters as code for murilo@murilopereira.com. The OAuth client lives in the =mpereira-gmailctl= Google Cloud project, which contextualize.ai provisions, and the client and token come from the secrets file.
      - [[https://x.ai/build][Grok Build]]
        xAI's coding agent for the terminal, installed as =grok=.
      - [[https://moonshotai.github.io/kimi-code/][Kimi Code]]
        Moonshot AI's coding agent for the terminal, installed as =kimi=. Sign in once with =kimi login=.
-     - [[https://stedolan.github.io/jq/][jq]]
+     - [[https://jqlang.org/][jq]]
      - [[https://www.npmjs.com/package/local-ssl-proxy][local-ssl-proxy]]
      - [[https://github.com/tw93/Mole][Mole]]
-     - [[http://www.7-zip.org/][p7zip]]
-     - [[https://www.gnu.org/software/parallel/][parallel]]
-     - [[https://pypi.python.org/pypi/pgsanity][pgsanity]]
-     - [[https://github.com/jcsalterego/pngpaste][pngpaste]]
      - [[https://restic.net/][restic]]
      - [[https://github.com/BurntSushi/ripgrep][ripgrep]]
      - [[https://rsync.samba.org/][rsync]]
-     - [[http://s3tools.org/s3cmd][s3cmd]] (disabled by default, I use the AWS CLI)
-     - [[https://github.com/boyter/scc][scc]]
      - [[https://www.smartmontools.org/][smartmontools]]
      - [[https://stripe.com/docs/stripe-cli][stripe-cli]]
-     - [[https://tldr.sh/][tealdeer]]
      - [[https://github.com/julienXX/terminal-notifier][terminal-notifier]]
-     - [[http://brewformulas.org/Tree][tree]]
      - [[https://vercel.com/docs/cli][vercel]]
-     - [[https://github.com/vi/websocat][websocat]]
-     - [[https://github.com/wg/wrk][wrk]]
-     - [[https://tukaani.org/xz/][xz]]
 
 **** Security
      - [[https://www.gnupg.org/download/index.html][GnuPG]]
      - [[https://github.com/GPGTools/pinentry][pinentry-mac]]
      - gpg-agent-config (configures gpg-agent.conf with pinentry-mac)
-     - [[https://github.com/jcoglan/vault][vault]]
+     - [[https://github.com/maxgoedjen/secretive][Secretive]]
      - [[https://age-encryption.org][age]]
      - [[https://github.com/remko/age-plugin-se][age-plugin-se]]
      - touch-id-secret (keeps a secret in an auto-locking keychain that Touch ID unlocks)
      - touch-id-secret-lock-state (reports whether a keychain is locked without opening a dialog)
 
 **** GNU Command Line Tools
-     - binutils
      - coreutils
-     - diffutils
-     - ed
      - findutils
      - gawk
-     - gnu-indent
      - gnu-sed
      - gnu-tar
-     - gnu-which
-     - gnutls
      - grep
-     - gzip
-     - screen
-     - watch
-     - wdiff
-     - wget
-
-**** Miscellaneous
-     - [[https://mutagen.io/][Mutagen]]
-     - [[https://chromedriver.chromium.org/home][ChromeDriver]]
-     - [[http://fontforge.github.io/en-US/downloads/mac-dl/][FontForge]]
-     - [[http://download.qt.io/official_releases/qt/5.9/5.9.2/][Qt 5]] (disabled by default)
-     - [[https://wordnet.princeton.edu/download][WordNet]]
 
 *** Configures
 **** Routes links with Finicky
      The =finicky= role sets Finicky as the HTTP/HTTPS handler, routes
      =app.clickup.com= task and Doc links to the ClickUp desktop app, and uses
-     Google Chrome for other links. It manages =~/.finicky.js= and preserves
+     Safari for other links. It manages =~/.finicky.js= and preserves
      the URL path, query, and anchor. Run it with
      =make provision ARGS="--tags finicky"=. Accept macOS's browser-change
      prompt if one appears. ClickUp's desktop app must already be installed
      and signed in.
 
-     Links clicked inside Chrome normally stay in Chrome. With ClickUp
-     running, open a ClickUp page in Chrome and select the notification
+     Links clicked inside Safari normally stay in Safari. With ClickUp
+     running, open a ClickUp page in Safari and select the notification
      checkbox to automatically open future links in the desktop app. This is
      ClickUp's [[https://help.clickup.com/hc/en-us/articles/6311884486423-Use-the-ClickUp-desktop-app][Detect Desktop App]] setting. Tracked notification URLs and public
-     Doc URLs are left to Chrome to resolve.
+     Doc URLs are left to Safari to resolve.
 **** Restricts Claude Code file writes
      The =claude= role writes Claude Code [[https://code.claude.com/docs/en/managed-settings][managed settings]] to
      =/Library/Application Support/ClaudeCode/managed-settings.json=. The file
@@ -1341,8 +1148,6 @@ TODO:
      The ssh-keys role installs the keys in =ssh_keys= into =~/.ssh= and adds
      the public keys of entries with =authorized: true= to
      =~/.ssh/authorized_keys=. See =roles/ssh-keys/defaults/main.yml=.
-**** Remaps Caps-Lock to Control
-     Uses an AppleScript helper for the current System Settings flow.
 **** Sets a simple wallpaper and turns off the screen saver
      The =simple-wallpaper-screensaver= role sets a static wallpaper of one solid
      color on every display and Space, and turns off the screen saver. This stops

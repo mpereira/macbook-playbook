@@ -1,6 +1,0 @@
----
-- name: Install Hugo
-  homebrew:
-    name: hugo
-    # NOTE: I don't want to automatically update Hugo.
-    state: present

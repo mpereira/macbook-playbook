@@ -1,26 +1,13 @@
 ---
-- name: Install coreutils
-  homebrew:
-    name: coreutils
-    state: latest
-
-- name: Install some GNU tools
+# The GNU versions of the tools that scripts most often assume. The dotfiles'
+# .profile puts them first on PATH without the g prefix.
+- name: Install GNU command line tools
   homebrew:
     state: latest
     name:
-      - binutils # don't link this so that there's no conflicts with macOS binaries.
-      - diffutils
-      - ed
+      - coreutils
       - findutils
       - gawk
-      - gnu-indent
       - gnu-sed
       - gnu-tar
-      - gnu-which
-      - gnutls
       - grep
-      - gzip
-      - screen
-      - watch
-      - wdiff
-      - wget

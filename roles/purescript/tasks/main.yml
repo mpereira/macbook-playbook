@@ -1,3 +1,0 @@
----
-- name: Install PureScript
-  command: stack install purescript

@@ -1,5 +1,0 @@
----
-- name: Install Pyre-Check
-  pip:
-    name: pyre-check
-    extra_args: --user
