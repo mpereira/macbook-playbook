@@ -153,6 +153,15 @@ claude_allowed_unsandboxed_commands:
   - git fetch *
   - git push *
 
+# Tools that run without a permission prompt, as permission rules.
+claude_allowed_tools:
+  # The desktop app's Browser pane starts a dev server from the working
+  # directory's .claude/launch.json and stops it. The server runs outside the
+  # Bash sandbox, and Claude can write launch.json, so this lets Claude run any
+  # command unsandboxed without asking.
+  - mcp__Claude_Browser__preview_start
+  - mcp__Claude_Browser__preview_stop
+
 # Where Ansible writes temporary files when Claude runs it. Its default,
 # ~/.ansible, also holds the Galaxy token and the collections and plugins
 # Ansible loads, so it stays unwritable from the sandbox.
@@ -177,7 +186,7 @@ claude_managed_settings:
     # WebFetch(domain:*) lets sandboxed commands reach any host. The sandbox
     # only restricts file writes and the reads in claude_read_protected_paths
     # here.
-    allow: "{{ ['WebFetch(domain:*)'] + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\\1)') | list }}"
+    allow: "{{ ['WebFetch(domain:*)'] + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\\1)') | list + claude_allowed_tools }}"
     deny: >-
       {{ claude_write_protected_paths | map('regex_replace', '^(.*)$', 'Edit(\1/**)') | list
          + claude_read_protected_paths | map('regex_replace', '^(.*)$', 'Read(\1/**)') | list }}
