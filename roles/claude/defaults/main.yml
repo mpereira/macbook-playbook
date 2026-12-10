@@ -148,12 +148,34 @@ claude_sandbox_all_excluded_commands: "{{ claude_sandbox_excluded_commands + cla
 # role leaves ~/.claude/CLAUDE.md alone.
 claude_user_instructions: ""
 
-# Unsandboxed commands that run without a permission prompt.
+# The permission rules in claude_managed_settings.permissions.allow come from
+# the three lists below, one per kind of rule. Each list holds bare values, and
+# claude_managed_settings wraps them in the rule syntax.
+
+# Hosts that Claude's WebFetch tool fetches from without a permission prompt.
+# Each one becomes a WebFetch(domain:...) rule. Claude Code also builds the
+# sandbox's network allowlist from these rules, so sandboxed commands can reach
+# the same hosts. "*" means any host: the sandbox then only restricts file
+# writes and the reads in claude_read_protected_paths, and a sandboxed command
+# can send anything it can read anywhere. With "*" here, any other entry, here
+# or in claude_allowed_extra_domains, changes nothing.
+claude_allowed_domains:
+  - "*"
+
+# More hosts in the claude_allowed_domains format, for one person's projects.
+# Set it in the private vars file (see "Secrets" in README.org) rather than
+# here.
+claude_allowed_extra_domains: []
+
+claude_allowed_all_domains: "{{ claude_allowed_domains + claude_allowed_extra_domains }}"
+
+# Unsandboxed commands that run without a permission prompt. Each one becomes
+# a Bash(...) rule.
 claude_allowed_unsandboxed_commands:
   - git fetch *
   - git push *
 
-# Tools that run without a permission prompt, as permission rules.
+# Tools that run without a permission prompt, as whole permission rules.
 claude_allowed_tools:
   # The desktop app's Browser pane starts a dev server from the working
   # directory's .claude/launch.json and stops it. The server runs outside the
@@ -183,10 +205,10 @@ claude_pnpm_store_directory: "{{ home_directory }}/.agents/pnpm-store"
 
 claude_managed_settings:
   permissions:
-    # WebFetch(domain:*) lets sandboxed commands reach any host. The sandbox
-    # only restricts file writes and the reads in claude_read_protected_paths
-    # here.
-    allow: "{{ ['WebFetch(domain:*)'] + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\\1)') | list + claude_allowed_tools }}"
+    allow: >-
+      {{ claude_allowed_all_domains | map('regex_replace', '^(.*)$', 'WebFetch(domain:\1)') | list
+         + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\1)') | list
+         + claude_allowed_tools }}
     deny: >-
       {{ claude_write_protected_paths | map('regex_replace', '^(.*)$', 'Edit(\1/**)') | list
          + claude_read_protected_paths | map('regex_replace', '^(.*)$', 'Read(\1/**)') | list }}
