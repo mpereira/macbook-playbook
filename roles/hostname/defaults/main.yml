@@ -1,0 +1,14 @@
+---
+# Each Mac's host name, by its serial number:
+#
+#   hostnames:
+#     ABC123DEF4: kitchen
+#     GHI567JKL8: office
+#
+# Set it in the private vars file. To read a Mac's serial number:
+#
+#   ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformSerialNumber/ {print $4}'
+#
+# A name has no dots, because mpereira-backup compares names up to the first
+# one. With no entry for the Mac it runs on, the role changes nothing.
+hostnames: {}

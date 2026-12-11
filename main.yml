@@ -9,6 +9,10 @@
     - role: passwordless-sudo
       tags: [foundational, passwordless-sudo, touch-id-sudo]
 
+    # The backups tell the Macs apart by this name.
+    - role: hostname
+      tags: [foundational, hostname, backup-tools]
+
     - role: homebrew
       tags: [foundational, package-and-build, homebrew]
 

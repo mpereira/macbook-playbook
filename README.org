@@ -179,6 +179,7 @@ TODO:
     | =dotemacs_repository=                    | dotemacs        |
     | =dotfiles_repository=                    | dotfiles        |
     | =dotfiles_install_command=               | dotfiles        |
+    | =hostnames=                              | hostname        |
     | =ssh_keys=                               | ssh-keys        |
     | =mpereira_backup_config=                 | mpereira-backup |
     | =mpereira_backup_secret_files=           | mpereira-backup |
@@ -813,6 +814,17 @@ TODO:
      The ARC limit doesn't cover the rest of the memory ZFS allocates, so
      compare before and after with
      =roles/openzfs/files/zfs-memory-snapshot.sh <label>=.
+**** Host name
+     The =hostname= role sets the Mac's permanent host name, so that it doesn't
+     change with the network. It looks up the Mac's serial number in
+     =hostnames=, a setting in the private vars file, so every Mac can use the
+     same file. A Mac that isn't listed keeps its name. Each Mac needs a
+     different one, because the backups tell the Macs apart by it: see "Several
+     Macs" in =roles/mpereira-backup/README.md=. To apply it:
+
+     #+begin_src bash
+     make provision ARGS='--tags hostname'
+     #+end_src
 **** Passwordless sudo
      The =passwordless-sudo= role enables Touch ID authentication through
      =/etc/pam.d/sudo_local= on macOS Sonoma 14 or later. This local PAM file
