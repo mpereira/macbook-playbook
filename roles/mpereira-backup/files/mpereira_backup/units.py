@@ -8,7 +8,9 @@ home folder except those in "skip", its hidden files (not its hidden folders, wh
 "add". A "paths" source is one unit.
 
 Each run of restic is told its parent snapshot, the last snapshot of that unit, so that a file that did not change is
-not read again, also on the first run after a backup of the whole folder.
+not read again, also on the first run after a backup of the whole folder. Two computers can back up the same path, such
+as a home folder, to one repository, so for what is not on a drive the parent is the last snapshot of this computer. A
+drive can move between computers, so its parent is the last snapshot of any.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ class Unit:
     paths: list
     tag: str = ''
     fallback: str = ''  # if the unit has no snapshot yet: the newest snapshot that holds this path is its parent
+    local: bool = False  # on this computer, not on a drive: another computer can have other files at the same paths
 
 
 @dataclass
@@ -67,6 +70,11 @@ def source_missing(cfg: Config, s: Source) -> str:
         if not any(os.path.lexists(p) for p in s.paths):
             return 'none of its paths exist'
     return ''
+
+
+def on_this_computer(cfg: Config, s: Source) -> bool:
+    """True if SOURCE is not on one of the drives, which can move to another computer."""
+    return not source_drive(cfg, s) and not any(drive_of_path(cfg, p) for p in s.paths)
 
 
 def exclude_args(repo: Repository, build_file: str) -> list:
@@ -151,6 +159,7 @@ def home_paths(s: Source) -> list:
 def units_of(cfg: Config, repo: Repository, sources: list, ex: patterns.Excludes, log: Log) -> list:
     units = []
     for s in sources:
+        first = len(units)
         if s.kind == 'folder':
             units += folder_units(s, ex, log)
         elif s.kind == 'home':
@@ -162,6 +171,8 @@ def units_of(cfg: Config, repo: Repository, sources: list, ex: patterns.Excludes
                     log(f'{s.name}: {show(p)} does not exist; left out')
             if there:
                 units.append(Unit(s.tag or s.name, s.name, there, tag=s.tag))
+        for u in units[first:]:
+            u.local = on_this_computer(cfg, s)
     return units
 
 
@@ -178,6 +189,17 @@ def snapshot_time(s: dict) -> datetime.datetime:
 
 
 def parent_of(snaps: list, u: Unit) -> str:
+    """The snapshot that U's next one is compared with, or ''. For a local unit, one that this computer made, if there is
+    one: restic would read again each file that it compares with another computer's."""
+    if u.local:
+        own = newest_of([s for s in snaps if (s.get('hostname') or '').split('.')[0] == restic.this_host()], u)
+        if own:
+            return own
+    return newest_of(snaps, u)
+
+
+def newest_of(snaps: list, u: Unit) -> str:
+    """The newest of SNAPS that holds U, or ''."""
     if u.tag:
         mine = [s for s in snaps if u.tag in (s.get('tags') or [])]
     else:

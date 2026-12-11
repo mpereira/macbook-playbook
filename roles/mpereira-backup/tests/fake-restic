@@ -10,6 +10,7 @@ $FAKE_RESTIC_DIR/locks/NAME, where NAME is the last part of the repository's pat
 import datetime
 import json
 import os
+import socket
 import sys
 
 d = os.environ['FAKE_RESTIC_DIR']
@@ -79,7 +80,7 @@ elif cmd == 'backup':
         sys.exit(rc)
     if '--dry-run' not in rest:
         snaps.append({'id': f'{len(snaps) + 1:064x}', 'time': restic_time(),
-                      'paths': sorted(paths), 'tags': tags or None})
+                      'hostname': socket.gethostname(), 'paths': sorted(paths), 'tags': tags or None})
         with open(snap_path, 'w') as f:
             json.dump(snaps, f)
     for line in read('backup-errors', '').splitlines():

@@ -229,6 +229,57 @@ class BackupTests(Base):
         second = [c for c in self.calls() if 'backup' in c['args']][4:]
         self.assertTrue(all('--parent' in c['args'] for c in second))
 
+    def parents(self, cfg) -> list:
+        """Runs a backup of "mac", and returns the parent that each unit got ('' if none)."""
+        before = len(self.calls())
+        self.assertEqual(units.backup(cfg, 'mac', self.log()).rc, 0)
+        done = [c['args'] for c in self.calls()[before:] if 'backup' in c['args']]
+        return [a[a.index('--parent') + 1] if '--parent' in a else '' for a in done]
+
+    def snapshots_of(self, host: str) -> list:
+        """Adds a newer copy of each snapshot, made by HOST, as another computer with the same paths would. Returns the
+        ids of the copies."""
+        path = os.path.join(self.fake, 'snapshots.json')
+        with open(path) as f:
+            snaps = json.load(f)
+        later = (datetime.datetime.now().astimezone() + datetime.timedelta(hours=1)).isoformat()
+        copies = [dict(s, id=f'{host}-{i}', hostname=host, time=later) for i, s in enumerate(snaps)]
+        with open(path, 'w') as f:
+            json.dump(snaps + copies, f)
+        return [s['id'] for s in copies]
+
+    def test_the_parent_of_a_folder_here_is_this_computers(self):
+        cfg = self.cfg()
+        self.parents(cfg)
+        with open(os.path.join(self.fake, 'snapshots.json')) as f:
+            own = {s['id'] for s in json.load(f)}
+        self.snapshots_of('other-mac')
+        self.assertEqual(set(self.parents(cfg)), own)
+
+    def test_the_parent_of_a_paths_source_here_is_this_computers(self):
+        repos = self.raw()['repositories']
+        repos['mac']['sources'] = [{'name': 'home', 'kind': 'paths', 'paths': [os.path.join(self.tmp, 'files')]}]
+        cfg = self.cfg(repositories=repos)
+        self.assertEqual(self.parents(cfg), [''])
+        self.snapshots_of('other-mac')
+        self.assertEqual(self.parents(cfg), [f'{1:064x}'])
+
+    def test_without_a_snapshot_of_this_computer_the_parent_is_the_newest(self):
+        # a computer that got another name, or its first backup
+        cfg = self.cfg()
+        self.parents(cfg)
+        others = self.snapshots_of('other-mac')
+        with mock.patch.object(restic, 'this_host', return_value='new-name'):
+            self.assertEqual(set(self.parents(cfg)), set(others))
+
+    def test_the_parent_of_a_drives_folder_is_any_computers(self):
+        files = os.path.join(self.tmp, 'files')
+        cfg = self.cfg(drives={'pool': {'mount': files, 'kind': 'disk'}})
+        with mock.patch.object(units, 'mounted', return_value=True):
+            self.parents(cfg)
+            others = self.snapshots_of('other-mac')
+            self.assertEqual(set(self.parents(cfg)), set(others))
+
     def test_a_stopped_backup_continues(self):
         cfg = self.cfg()
         with open(os.path.join(self.fake, 'backup-rc'), 'w') as f:

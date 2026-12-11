@@ -21,6 +21,7 @@ B2 bucket `example-bucket`. Your own values go in a settings file that is not in
 - [The restore test](#the-restore-test)
 - [What the backups leave out](#what-the-backups-leave-out)
 - [Restore](#restore)
+- [Several Macs](#several-macs)
 - [Unplug a drive](#unplug-a-drive)
 - [Files and folders](#files-and-folders)
 - [Exit codes](#exit-codes)
@@ -500,7 +501,8 @@ starts again from the start when it stops. So each source is cut into units, one
 
 A unit that the excludes leave out as a whole gets no snapshot. Each unit is backed up with
 `--one-file-system --exclude-caches`, the repository's excludes, and the unit's parent snapshot (its last snapshot), so
-that restic does not read again a file that did not change.
+that restic does not read again a file that did not change. For a source that is not on one of the `drives`, the parent
+is the last snapshot that this Mac made: see [Several Macs](#several-macs).
 
 **Continue.** The units that pass are recorded in `STATE_DIR/backups/REPO-progress.json`. A scheduled backup that
 starts less than 24 hours after a backup that stopped before its end skips the units that one finished.
@@ -780,6 +782,32 @@ restic restore latest --path /Volumes/pool/files/Documents --target ~/restore
 ```
 
 Restore to a new folder, and compare before you move anything back.
+
+## Several Macs
+
+Several Macs can back up to the same repositories. restic records the Mac's host name in each snapshot and lock, so
+**give each Mac a different, permanent host name before its first backup**. The playbook's `hostname` role sets it.
+
+What depends on the name:
+
+- **Locks.** A lock from this Mac's name whose process is gone is removed as stale. If two Macs have the same name, one
+  can remove the lock of the other's running restic.
+- **Retention.** `forget` applies the rules to each name and path on its own, so the snapshots of one Mac do not push out
+  those of another. With another `group_by`, keep `host` in it.
+- **Parents.** The home folders of two Macs often have the same path. The parent of a source on the Mac itself is the
+  last snapshot from that Mac, so restic does not read all its files again after another Mac's backup. If it has none (a
+  new Mac, or a new name), the parent is the newest from any. A source on one of the `drives` always takes the newest
+  from any, because the drive can move between the Macs.
+
+`restore latest` takes the newest snapshot from any Mac. For a home folder, name the Mac:
+
+```bash
+mpereira-backup restic mac snapshots --group-by host --latest 1
+mpereira-backup restic mac restore latest --host HOST --include ~/Documents --target ~/restore
+```
+
+`restore-test` does not look at the name either. With several Macs, give it the snapshot for a folder in the home folder
+(`--snapshot ID`), or it compares the folder with the newest snapshot that holds that path, which can be another Mac's.
 
 ## Unplug a drive
 
