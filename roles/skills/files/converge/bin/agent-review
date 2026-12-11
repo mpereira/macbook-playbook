@@ -190,6 +190,72 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> dict[str, object]:
     return BUILTIN_CONFIG
 
 
+def configured_pr_reviewer(author: str, path: Path) -> tuple[dict, list]:
+    """Resolve one explicit destination from the operator's installed config."""
+    config = json.loads(path.read_text(encoding="utf-8"))
+    order = config["default_reviewers_by_author"][author]
+    if not isinstance(order, list) or not order or order[0] not in PROVIDERS or order[0] == author:
+        raise ValueError(f"expected a configured primary cross-model reviewer for {author}")
+    provider = order[0]
+    model = config["providers"][provider]["model"]
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError(f"missing model for configured reviewer {provider}")
+    return config, [(provider, model)]
+
+
+def configured_pr_base(url: str, workdir: str, head: str) -> str:
+    match = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/[1-9][0-9]*", url)
+    if not match:
+        raise ValueError("expected a github.com pull request URL")
+    repo = match[1].lower()
+    origin = git_output(workdir, "remote", "get-url", "origin").strip().lower().removesuffix(".git")
+    if origin not in {f"https://github.com/{repo}", f"git@github.com:{repo}", f"ssh://git@github.com/{repo}"}:
+        raise ValueError("origin does not match the pull request repository")
+    raw = subprocess.check_output(
+        ["gh", "pr", "view", url, "--json", "url,state,isCrossRepository,headRefOid,baseRefOid"],
+        cwd=workdir, text=True,
+    )
+    pr = json.loads(raw)
+    if (pr["url"].lower() != url.lower() or pr["state"] != "OPEN" or pr["isCrossRepository"] is not False
+            or pr["headRefOid"] != head or not re.fullmatch("[0-9a-f]{40}", pr["baseRefOid"])):
+        raise ValueError("expected the pushed head of an open, same-repository pull request")
+    base = pr["baseRefOid"]
+    if ref_exists(workdir, base):
+        return base
+    # The PR fork point is reachable from its head even when the local base branch is stale.
+    fork_point = subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", f"repos/{repo}/compare/{base}...{head}",
+         "--jq", ".merge_base_commit.sha"], cwd=workdir, text=True,
+    ).strip()
+    if not re.fullmatch("[0-9a-f]{40}", fork_point):
+        raise ValueError("GitHub did not return the merge base of the verified PR commits")
+    return fork_point
+
+
+def configured_pr_history(args, repo_root: Path) -> tuple[Path | None, dict]:
+    """The PR cannot supply session pointers or redirect a reply to another file."""
+    directory = args.out.resolve()
+    if directory.is_relative_to(repo_root.resolve()):
+        raise ValueError("use a private artifact directory outside the reviewed checkout")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+        raise ValueError("the review artifact directory must be owned by this user with mode 0700")
+    for child in directory.iterdir():
+        if child.is_symlink() or not child.is_file() or child.stat().st_nlink != 1:
+            raise ValueError("review artifacts must be regular files without links")
+    if args.round_num == 1:
+        if args.reply or any(directory.iterdir()):
+            raise ValueError("start round 1 with an empty directory and no reply")
+        return None, {}
+    prior = directory / f"round-{args.round_num - 1}.json"
+    meta = json.loads(prior.read_text(encoding="utf-8"))["meta"]
+    if meta["configured_pr"] != args.configured_pr:
+        raise ValueError("previous round belongs to a different PR")
+    if args.reply and args.reply.resolve() != directory / f"reply-{args.round_num - 1}.md":
+        raise ValueError("the reply must belong to the previous round in this directory")
+    return prior, meta
+
+
 def build_candidate_chain(
     *,
     author: str | None,
@@ -742,7 +808,7 @@ def git_output(workdir: str, *args: str) -> str:
 
 def ref_exists(workdir: str, ref: str) -> bool:
     try:
-        git_output(workdir, "rev-parse", "--verify", "--quiet", ref)
+        git_output(workdir, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
     except RuntimeError:
         return False
     return True
@@ -805,6 +871,92 @@ class SelfTest(unittest.TestCase):
             ),
             [("codex", None), ("claude", None)],
         )
+
+    def test_configured_pr_uses_only_the_live_primary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "converge.json"
+            with self.assertRaises(FileNotFoundError):
+                configured_pr_reviewer("codex", path)
+            for chain in (["gemini", "claude"], ["claude", "gemini"]):
+                config = {"providers": {chain[0]: {"model": "chosen-model"}},
+                          "default_reviewers_by_author": {"codex": chain}}
+                path.write_text(json.dumps(config))
+                self.assertEqual(configured_pr_reviewer("codex", path)[1], [(chain[0], "chosen-model")])
+            path.write_text("{}")
+            with self.assertRaises(KeyError):
+                configured_pr_reviewer("codex", path)
+
+    def test_configured_pr_checks_repository_and_pushed_commit(self) -> None:
+        url = "https://github.com/example/widgets/pull/5"
+        pr = dict(url=url, state="OPEN", isCrossRepository=False, headRefOid="a" * 40, baseRefOid="b" * 40)
+        with (mock.patch(f"{__name__}.git_output", return_value="git@github.com:example/widgets.git"),
+              mock.patch("subprocess.check_output", return_value=json.dumps(pr))):
+            self.assertEqual(configured_pr_base(url, "/checkout", "a" * 40), "b" * 40)
+            with self.assertRaises(ValueError):
+                configured_pr_base(url, "/checkout", "c" * 40)
+            with self.assertRaises(ValueError):
+                configured_pr_base(url.replace("widgets", "other"), "/checkout", "a" * 40)
+        for override in ({"state": "CLOSED"}, {"isCrossRepository": True}):
+            with (mock.patch(f"{__name__}.git_output", return_value="https://github.com/example/widgets"),
+                  mock.patch("subprocess.check_output", return_value=json.dumps(pr | override)),
+                  self.assertRaises(ValueError)):
+                configured_pr_base(url, "/checkout", "a" * 40)
+
+    def test_configured_pr_resolves_a_stale_base_without_mutating_the_checkout(self) -> None:
+        url = "https://github.com/example/widgets/pull/5"
+        pr = dict(url=url, state="OPEN", isCrossRepository=False, headRefOid="a" * 40, baseRefOid="b" * 40)
+        with (mock.patch(f"{__name__}.git_output", return_value="git@github.com:example/widgets.git"),
+              mock.patch(f"{__name__}.ref_exists", return_value=False),
+              mock.patch("subprocess.check_output", side_effect=[json.dumps(pr), "c" * 40]) as gh):
+            self.assertEqual(configured_pr_base(url, "/checkout", "a" * 40), "c" * 40)
+            self.assertIn(f"repos/example/widgets/compare/{pr['baseRefOid']}...{pr['headRefOid']}",
+                          gh.call_args.args[0])
+
+    def test_configured_pr_rejects_overrides_and_stops_on_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            config = root / "converge.json"
+            config.write_text(json.dumps(BUILTIN_CONFIG))
+            args = ["--mode", "code", "--author", "codex", "--round", "1", "--out", str(root / "review"),
+                    "--workdir", str(root / "worktree"), "--configured-pr", "https://github.com/example/widgets/pull/5"]
+            primary = mock.Mock(side_effect=ProviderUnavailableError("quota exhausted"))
+            fallback = mock.Mock()
+            with (mock.patch(f"{__name__}.DEFAULT_CONFIG_PATH", config),
+                  mock.patch(f"{__name__}.checkout_state", return_value=(self.COMMIT_A, "")),
+                  mock.patch(f"{__name__}.configured_pr_base", return_value=self.COMMIT_B),
+                  mock.patch(f"{__name__}.ref_exists", return_value=True),
+                  mock.patch(f"{__name__}.git_output", return_value=self.DIFF),
+                  mock.patch.dict(RUNNERS, gemini=primary, claude=fallback),
+                  contextlib.redirect_stderr(io.StringIO())):
+                for option in ("--reviewer", "--model", "--effort", "--config", "--fallback", "--base"):
+                    with self.assertRaises(SystemExit):
+                        main(args + [option, "override"])
+                primary.assert_not_called()
+                self.assertEqual(main(args), 1)
+                primary.assert_called_once()
+                fallback.assert_not_called()
+
+    def test_configured_pr_artifacts_are_bound_to_the_pr(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            args = argparse.Namespace(workdir=str(root / "checkout"), out=root / "artifacts",
+                                      round_num=1, reply=None, configured_pr="https://github.com/example/widgets/pull/5")
+            self.assertEqual(configured_pr_history(args, root / "checkout"), (None, {}))
+            args.round_num = 2
+            prior = args.out / "round-1.json"
+            meta = {"configured_pr": args.configured_pr}
+            prior.write_text(json.dumps({"meta": meta}))
+            self.assertEqual(configured_pr_history(args, root / "checkout"), (prior.resolve(), meta))
+            args.reply = root / "unrelated"
+            with self.assertRaises(ValueError):
+                configured_pr_history(args, root / "checkout")
+            args.reply = None
+            args.configured_pr += "1"
+            with self.assertRaises(ValueError):
+                configured_pr_history(args, root / "checkout")
+            (args.out / "reply-1.md").symlink_to(root / "unrelated")
+            with self.assertRaises(ValueError):
+                configured_pr_history(args, root / "checkout")
 
     def test_explicit_reviewer_with_model_and_fallback(self) -> None:
         chain = build_candidate_chain(
@@ -1082,7 +1234,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lens", choices=LENSES, default="general")
     ap.add_argument("--tag", help="optional suffix for parallel multi-reviewer runs")
     ap.add_argument("--output-file", type=Path, help="explicit output JSON path")
-    ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    ap.add_argument("--config", type=Path)
+    ap.add_argument("--configured-pr", metavar="URL", help="review the pushed PR with only the configured primary reviewer")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
 
@@ -1095,20 +1248,39 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--mode, --round, and --out are required")
     if args.round_num < 1:
         ap.error("--round must be >= 1")
+    if args.configured_pr is not None:
+        if args.mode != "code" or args.author not in PROVIDERS:
+            ap.error("--configured-pr requires code mode and an explicit author")
+        if any(value is not None for value in (args.base, args.config, args.reviewer, args.model,
+                                               args.effort, args.fallback, args.input, args.tag, args.output_file)):
+            ap.error("--configured-pr does not accept base, routing, input or output overrides")
+        try:
+            config, candidates = configured_pr_reviewer(args.author, DEFAULT_CONFIG_PATH)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            ap.error(f"invalid installed reviewer configuration: {error}")
+    else:
+        config = load_config(args.config or DEFAULT_CONFIG_PATH)
+        candidates = build_candidate_chain(
+            author=args.author, reviewer_spec=args.reviewer, model_override=args.model,
+            fallback_csv=args.fallback, no_fallback=args.no_fallback, config=config,
+        )
+
     reviewed_state: tuple[str, str] | None = None
     if args.mode == "plan":
         if not args.input or not args.input.is_file():
             ap.error(f"--mode plan requires an existing --input file, got: {args.input}")
     else:
-        if not args.base:
-            ap.error("--mode code requires --base")
-        if not ref_exists(args.workdir, args.base):
-            print(f"base ref not found in {args.workdir}: {args.base}", file=sys.stderr)
-            return 1
         try:
             reviewed_state = checkout_state(args.workdir)
-        except RuntimeError as error:
+            if args.configured_pr is not None:
+                args.base = configured_pr_base(args.configured_pr, args.workdir, reviewed_state[0])
+        except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as error:
             print(error, file=sys.stderr)
+            return 1
+        if not args.base:
+            ap.error("--mode code requires --base or --configured-pr")
+        if not ref_exists(args.workdir, args.base):
+            print(f"base ref not found in {args.workdir}: {args.base}", file=sys.stderr)
             return 1
         if reviewed_state[1]:
             print(
@@ -1125,19 +1297,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"reply file not found: {args.reply}", file=sys.stderr)
         return 1
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    config = load_config(args.config)
-    candidates = build_candidate_chain(
-        author=args.author,
-        reviewer_spec=args.reviewer,
-        model_override=args.model,
-        fallback_csv=args.fallback,
-        no_fallback=args.no_fallback,
-        config=config,
-    )
-
+    prior_meta = {}
+    if args.configured_pr is not None:
+        try:
+            repo_root = Path(git_output(args.workdir, "rev-parse", "--show-toplevel").strip())
+            prior_path, prior_meta = configured_pr_history(args, repo_root)
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
+            ap.error(f"invalid review artifacts: {error}")
+    else:
+        args.out.mkdir(parents=True, exist_ok=True)
+        prior_path = resolve_prior_round_path(args.out, args.round_num, args.tag)
     out_path = result_file(args.out, args.round_num, args.tag, args.output_file)
-    prior_path = resolve_prior_round_path(args.out, args.round_num, args.tag)
 
     prior_sid = read_prior_session_id(prior_path)
     failed_providers: list[str] = []
@@ -1157,11 +1327,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
         model, effort = resolve_provider_settings(provider, explicit_model, args.effort, config)
         sess_path = session_file(args.out, provider, args.tag)
-        existing_session = (
-            sess_path.read_text(encoding="utf-8").strip()
-            if args.round_num > 1 and sess_path.is_file()
-            else None
-        )
+        existing_session = None
+        if args.configured_pr is not None:
+            if prior_meta.get("reviewer") == provider and prior_meta.get("configured_model") == model:
+                existing_session = prior_meta["session_id"]
+        elif args.round_num > 1 and sess_path.is_file():
+            existing_session = sess_path.read_text(encoding="utf-8").strip()
         # Pass the prior round JSON whenever the candidate session did not
         # produce the latest round (either a fresh fallback or a recovering
         # provider resuming an older session after another provider took a turn).
@@ -1192,6 +1363,9 @@ def main(argv: list[str] | None = None) -> int:
                 log_path=log_path,
             )
         except ProviderUnavailableError as error:
+            if args.configured_pr is not None:
+                print(f"configured reviewer {provider} unavailable: {error}", file=sys.stderr)
+                return 1
             print(f"fallback: {provider} failed ({error}); trying next provider", file=sys.stderr)
             failed_providers.append(provider)
             continue
@@ -1223,6 +1397,9 @@ def main(argv: list[str] | None = None) -> int:
             "fallback_from": failed_providers[0] if failed_providers else None,
             "commit": reviewed_commit,
         }
+        if args.configured_pr is not None:
+            payload["meta"]["configured_pr"] = args.configured_pr
+            payload["meta"]["configured_model"] = model
         out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         latest_round_pointer(args.out, args.tag).write_text(
             str(out_path.resolve()) + "\n", encoding="utf-8"

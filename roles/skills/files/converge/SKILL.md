@@ -46,6 +46,14 @@ missing, `agent-review` automatically falls back to the next provider in the
 chain (including mid-loop Round 2+ handoff using the previous round's JSON) and
 records `meta.fallback_from` in `round-N.json`.
 
+For a private GitHub PR reviewed from Codex with the operator's configured
+reviewer, replace `--base REF` in each code round with `--configured-pr URL`
+and use `--author codex`. Give the full PR URL. Set `OUT=$(mktemp -d)` for the first round and
+reuse that directory for later rounds. The runner checks the pushed head, reads the primary
+reviewer and model from `~/.agents/converge.json` each round, and stops if that
+reviewer cannot run. A request for another reviewer uses the explicit-reviewer
+workflow and requires authorization for the private source and destination.
+
 ## Setup
 
 Three scripts live in this skill directory:

@@ -410,6 +410,31 @@ TODO:
      project's =.claude/skills=, so Claude Code sees them only there and Codex
      doesn't see them.
 
+     To authorize private PR reviews in Codex, list each GitHub repository
+     under =codex_private_pr_repositories= in the private vars file. For example:
+
+     #+begin_src yaml
+     codex_private_pr_repositories:
+       - example/widgets
+     #+end_src
+
+     On a Mac with Codex and Converge already installed, run
+     =make provision ARGS="--tags private-pr-reviews"=. This refreshes the
+     playbook-maintained skills and the policy while preserving your installed
+     reviewer settings. Full provisioning also writes the inventory's reviewer
+     defaults. Start a Codex chat with /Approve for me/ selected.
+     Converge's =--configured-pr= code review reads the provider and model from
+     =~/.agents/converge.json= on each round. Changing that primary reviewer
+     changes the service that receives private source for the listed repos.
+     A quota or login failure stops the round.
+
+     The =codex= role adds the scope to the complete bundled policy for the
+     installed Codex CLI release. An existing independently configured local
+     policy causes validation to fail before the file changes. A managed
+     organization policy takes precedence. Set the list to =[]= and provision
+     again to remove the playbook's block and restore Codex's policy selection.
+     See [[https://learn.chatgpt.com/docs/sandboxing/auto-review#configuration][Codex Auto-review configuration]].
+
      Invoke these skills in Codex with =$asd-ste100= or =$show-me=, and in
      Claude Code with =/asd-ste100= or =/show-me=. Our ASD-STE100 skill defaults
      to an "80% STE" style for readable technical explanations, with stricter
