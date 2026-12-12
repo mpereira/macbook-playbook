@@ -1,0 +1,253 @@
+---
+home_directory: "{{ ansible_facts.user_dir }}"
+homebrew_prefix: /opt/homebrew
+
+# My Emacs configuration, cloned to ~/.emacs.d.
+dotemacs_repository: git@github.com:mpereira/.emacs.d.git
+
+# Secretive's SSH agent, which holds the keys in the Secure Enclave.
+secretive_agent_socket: "{{ home_directory }}/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh"
+
+#############################################################################
+# Homebrew #################################################################
+#############################################################################
+
+# Formulae and casks from third-party taps that Homebrew may load. Homebrew
+# refuses to load anything from a tap that isn't trusted, and a tap's code runs
+# on this Mac, so trust only the entries the Brewfile uses, not whole taps.
+homebrew_trusted_formulae:
+  - krodak/tap/clickup-cli
+  - "daviderestivo/emacs-head/{{ emacs_formula }}"
+homebrew_trusted_casks:
+  - kitlangton/tap/scrawl
+
+#############################################################################
+# macOS ####################################################################
+#############################################################################
+
+# The computer's name, local host name and host name, all the same. Empty
+# leaves the names macOS chose.
+computer_name: pluto
+
+# The LaunchAgent that maps Caps Lock to Control at login.
+macos_caps_lock_agent: org.mpereira.caps-lock-to-control
+
+#############################################################################
+# OpenZFS ##################################################################
+#############################################################################
+
+# Upper limit for ZFS's read cache, in bytes: 4 GiB of this Mac's 32.
+zfs_arc_max_bytes: 4294967296
+
+#############################################################################
+# Emacs ####################################################################
+#############################################################################
+
+# The tap's formula for Emacs's development branch (master).
+emacs_formula: emacs-head@32
+
+# Build options, without the leading --. Homebrew applies them only when it
+# builds Emacs. Leave out the icon options (with-modern-icon-* and others):
+# they download the icon during the build, which Homebrew's sandbox blocks.
+# Set emacs_icon instead.
+emacs_build_options:
+  - with-cocoa
+  - with-crash-debug
+  - with-imagemagick
+  - with-native-comp
+  - with-pdumper
+  - with-tree-sitter
+  - with-xwidgets
+
+# A .car file in the tap's icons/macos-26+/ folder, without the extension. The
+# tap's README marks which ones are "macOS 26+ Ready"; the others show small,
+# inside a rounded square.
+emacs_icon: liquid-glass
+
+# What Finder opens with Emacs. An entry that starts with a dot is a filename
+# extension, any other a uniform type identifier (UTI), which covers every
+# extension macOS maps to it. Extensions macOS doesn't know (.org, .clj, .toml)
+# only work as extensions. HTML, CSV, RTF and the broad public.text are left
+# out, so they keep opening in their usual apps.
+emacs_file_types:
+  - public.plain-text
+  - public.source-code
+  - public.script
+  - public.shell-script
+  - public.python-script
+  - public.json
+  - public.yaml
+  - public.log
+  - net.daringfireball.markdown
+  - .md
+  - .org
+  - .el
+  - .clj
+  - .cljs
+  - .cljc
+  - .edn
+  - .bb
+  - .toml
+  - .conf
+  - .env
+  - .rs
+  - .tsx
+
+#############################################################################
+# touch-id-secret ##########################################################
+#############################################################################
+
+# Seconds a secret's keychain stays unlocked after its last read.
+touch_id_secret_idle_timeout_seconds: 60
+
+#############################################################################
+# Claude Code ##############################################################
+#############################################################################
+
+# Written to /Library/Application Support/ClaudeCode/managed-settings.json, owned
+# by root. Managed settings take precedence over every other settings file, and
+# Claude can't edit them without sudo. They apply to the Claude Code CLI and to
+# the desktop app's Code tab. https://code.claude.com/docs/en/managed-settings
+claude_managed_settings_directory: /Library/Application Support/ClaudeCode
+
+# Paths Claude must not write to: an Edit deny rule (file tools) and a sandbox
+# denyWrite entry (Bash and everything it starts).
+claude_write_protected_paths:
+  - ~/.ssh
+  - ~/.aws
+  - ~/.gnupg
+  - ~/.config/gh
+  - ~/.config/restic
+  - ~/Library/Application Support/gmailctl
+
+# Paths Claude must not read: a Read deny rule and a sandbox denyRead entry.
+# Sandboxed commands can reach any host, so a secret they can read can leave this
+# Mac. Not ~/.aws or ~/.config/gh: the AWS CLI and gh read them in the sandbox.
+claude_read_protected_paths:
+  - ~/.ssh
+  - ~/.config/restic
+  - ~/Library/Application Support/gmailctl
+
+# Paths outside the working directory that sandboxed commands may write.
+claude_sandbox_writable_paths:
+  # Package caches that project setup commands fill.
+  - ~/Library/Caches/uv
+  - ~/.terraform.d/plugin-cache
+  # Cargo's downloads and their locks. Not all of ~/.cargo: bin is on PATH and
+  # config.toml can make Cargo run any program.
+  - ~/.cargo/registry
+  - ~/.cargo/git
+  - ~/.cargo/.package-cache
+  - ~/.cargo/.package-cache-mutate
+  - ~/.cargo/.global-cache
+  - ~/.cargo/.global-cache-journal
+  # Git worktrees that agents create (git worktree add runs unsandboxed). Not all
+  # of ~/.agents: it also holds skills, which agents follow.
+  - ~/.agents/worktrees
+  - "{{ claude_pnpm_store_directory }}"
+  # The clojure CLI's per-run copies and classpath cache. Not ~/.clojure/deps.edn.
+  - ~/.clojure/tools
+  - ~/.clojure/.cpcache
+  # mpereira-org's Rust build queue (scripts/rust_dev_cargo.py there): every
+  # local Rust build takes a ticket here, so builds in different worktrees never
+  # run at once. It holds only lock files.
+  - "/private/tmp/mpereira-rust-dev-{{ ansible_facts.user_uid }}"
+
+# Directories where sandboxed commands may use Unix sockets: the sandbox's own
+# $TMPDIR in the desktop app and the CLI (Terraform providers listen there). Not
+# all of ~/.claude/tmp: it holds the sockets Claude sessions message each other on.
+claude_sandbox_unix_socket_directories:
+  - "~/.claude/tmp/claude-{{ ansible_facts.user_uid }}"
+  - "/private/tmp/claude-{{ ansible_facts.user_uid }}"
+
+# Commands that run outside the Bash sandbox. Git hooks run with them, and Claude
+# can edit hook configuration, so the sandbox is a guard against accidents, not a
+# security boundary.
+claude_sandbox_excluded_commands:
+  # SSH remotes can't reach the network from inside the sandbox.
+  - git fetch
+  - git fetch *
+  - git pull
+  - git pull *
+  - git push
+  - git push *
+  - git ls-remote *
+  # lefthook runs hooks in a pseudo-terminal, which the sandbox blocks.
+  - git commit
+  - git commit *
+  # These write .git/config, which the sandbox always protects.
+  - git worktree add *
+  - git branch --set-upstream-to*
+  # A worktree's index is in .git/worktrees, writable only for the desktop app's
+  # own worktree. git add runs no hooks.
+  - git add *
+  # The sandbox blocks process listing.
+  - ps
+  - ps *
+  # pnpm can't unpack packages that ship a .idea directory inside the sandbox.
+  # --frozen-lockfile installs only what the lockfile pins.
+  - pnpm install --frozen-lockfile
+  # OrbStack's Docker socket. A container can mount any host path.
+  - docker
+  - docker *
+  # Codex writes its sessions to ~/.codex, and macOS won't nest its sandbox in
+  # this one. Outside it, Codex sandboxes the commands it runs.
+  - codex exec *
+  # The converge skill's cross-model reviews (codex exec, claude -p, agy).
+  - ~/.agents/skills/converge/bin/agent-review *
+
+# Hosts WebFetch reaches without a prompt; also the sandbox's network allowlist.
+# "*" means any host.
+claude_allowed_domains:
+  - "*"
+
+claude_allowed_unsandboxed_commands:
+  - git fetch *
+  - git push *
+
+# Whole permission rules for tools that run without a prompt. Empty on purpose:
+# the browser preview tools start a dev server from a launch.json that Claude
+# can write, outside the sandbox, so they ask first.
+claude_allowed_tools: []
+
+# Where Ansible writes temporary files when Claude runs it. Its default,
+# ~/.ansible, holds collections Ansible loads, so it stays unwritable.
+claude_ansible_temporary_directory: /tmp/claude/ansible
+
+# The pnpm store for every pnpm Claude runs, so sandboxed installs don't create
+# a store inside each worktree. Must be absolute.
+claude_pnpm_store_directory: "{{ home_directory }}/.agents/pnpm-store"
+
+claude_managed_settings:
+  permissions:
+    allow: >-
+      {{ claude_allowed_domains | map('regex_replace', '^(.*)$', 'WebFetch(domain:\1)') | list
+         + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\1)') | list
+         + claude_allowed_tools }}
+    deny: >-
+      {{ claude_write_protected_paths | map('regex_replace', '^(.*)$', 'Edit(\1/**)') | list
+         + claude_read_protected_paths | map('regex_replace', '^(.*)$', 'Read(\1/**)') | list }}
+  env:
+    ANSIBLE_LOCAL_TEMP: "{{ claude_ansible_temporary_directory }}/local"
+    ANSIBLE_REMOTE_TEMP: "{{ claude_ansible_temporary_directory }}/remote"
+    npm_config_store_dir: "{{ claude_pnpm_store_directory }}"
+    # Without a terminal pnpm stops instead of asking to purge a node_modules
+    # that came from another store.
+    npm_config_confirm_modules_purge: "false"
+  sandbox:
+    enabled: true
+    # Refuse to start instead of running commands unsandboxed.
+    failIfUnavailable: true
+    # Don't let Claude retry a blocked command outside the sandbox.
+    allowUnsandboxedCommands: false
+    # Go programs (gh, terraform, gmailctl) verify TLS through trustd.
+    enableWeakerNetworkIsolation: true
+    excludedCommands: "{{ claude_sandbox_excluded_commands }}"
+    network:
+      allowUnixSockets: "{{ claude_sandbox_unix_socket_directories }}"
+    filesystem:
+      allowWrite: "{{ claude_sandbox_writable_paths }}"
+      denyWrite: "{{ claude_write_protected_paths }}"
+      denyRead: "{{ claude_read_protected_paths }}"
+  # Keep the restrictions the desktop app passes to Claude Code.
+  parentSettingsBehavior: merge

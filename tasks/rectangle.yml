@@ -1,0 +1,49 @@
+---
+# Rectangle's settings and shortcuts, exported from its Settings window. To
+# change them, change them in Rectangle, export again over
+# files/rectangle/RectangleConfig.json and run this.
+#
+# At launch Rectangle asks whether to apply a file in its import folder, then
+# renames the file. The copy in ~/.config records what was last offered, so it
+# asks only after a change. Delete that copy to be asked again.
+
+- name: Read which settings Rectangle was last offered
+  ansible.builtin.stat:
+    path: "{{ home_directory }}/.config/rectangle/RectangleConfig.json"
+  register: rectangle_offered
+
+- name: Offer changed settings to Rectangle
+  when: >-
+    rectangle_offered.stat.checksum | default('') !=
+    lookup('ansible.builtin.file', 'rectangle/RectangleConfig.json', rstrip=false) | hash('sha1')
+  block:
+    - name: Create Rectangle's import folder
+      ansible.builtin.file:
+        path: "{{ home_directory }}/Library/Application Support/Rectangle"
+        state: directory
+        mode: "0755"
+
+    - name: Put the settings in the import folder
+      ansible.builtin.copy:
+        src: rectangle/RectangleConfig.json
+        dest: "{{ home_directory }}/Library/Application Support/Rectangle/RectangleConfig.json"
+        mode: "0644"
+
+    # Waits up to five seconds for it to quit; open would otherwise only
+    # bring the old one to the front.
+    - name: Restart Rectangle, which asks to apply the settings
+      ansible.builtin.shell: |
+        /usr/bin/killall Rectangle 2>/dev/null
+        for _ in $(seq 25); do
+          /usr/bin/pgrep -x Rectangle >/dev/null || break
+          sleep 0.2
+        done
+        /usr/bin/open -a /Applications/Rectangle.app
+      changed_when: true
+
+    - name: Record the settings as offered
+      ansible.builtin.copy:
+        src: rectangle/RectangleConfig.json
+        dest: "{{ home_directory }}/.config/rectangle/"
+        mode: "0644"
+        directory_mode: "0755"
