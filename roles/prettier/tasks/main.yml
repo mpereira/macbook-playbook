@@ -1,7 +1,0 @@
----
-- name: Install prettier
-  npm:
-    name: prettier
-    state: latest
-    global: yes
-  become: yes

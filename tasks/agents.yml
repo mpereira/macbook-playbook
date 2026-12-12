@@ -1,0 +1,84 @@
+---
+- name: Create the Claude Code user directory
+  ansible.builtin.file:
+    path: "{{ home_directory }}/.claude"
+    state: directory
+    mode: "0755"
+
+# The sandbox lets commands write inside the store, so it must exist before the
+# first sandboxed pnpm install.
+- name: Create Claude's pnpm store
+  ansible.builtin.file:
+    path: "{{ claude_pnpm_store_directory }}"
+    state: directory
+    mode: "0755"
+
+- name: Create the Claude Code managed settings directory
+  ansible.builtin.file:
+    path: "{{ claude_managed_settings_directory }}"
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0755"
+  become: true
+
+# Root-owned, so Claude can't loosen its own sandbox.
+- name: Install Claude Code managed settings
+  ansible.builtin.copy:
+    content: "{{ claude_managed_settings | to_nice_json(indent=2) }}\n"
+    dest: "{{ claude_managed_settings_directory }}/managed-settings.json"
+    owner: root
+    group: wheel
+    mode: "0644"
+    backup: true
+  become: true
+
+# Loaded into every session: how to run the commands that skip the sandbox.
+- name: Install Claude Code managed instructions
+  ansible.builtin.template:
+    src: claude-managed-CLAUDE.md.j2
+    dest: "{{ claude_managed_settings_directory }}/CLAUDE.md"
+    owner: root
+    group: wheel
+    mode: "0644"
+    backup: true
+  become: true
+
+- name: Set Codex's default model
+  community.general.ini_file:
+    path: "{{ home_directory }}/.codex/config.toml"
+    option: model
+    value: '"{{ codex_model }}"'
+    mode: "0600"
+
+# Skills for Claude Code, Codex and Antigravity, kept in files/skills. Codex and
+# Antigravity read ~/.agents/skills, and Claude Code reads only its own folder.
+# brief, build, converge and review work together. mpereira-org's pull requests
+# need converge's bin/agent-review.
+- name: Install the agent skills
+  ansible.builtin.copy:
+    src: skills/
+    dest: "{{ home_directory }}/.agents/skills/"
+    mode: preserve
+    directory_mode: "0755"
+
+- name: Set the default models for reviews
+  ansible.builtin.copy:
+    content: "{{ agent_review_defaults | to_nice_json(indent=2) }}\n"
+    dest: "{{ home_directory }}/.agents/converge.json"
+    mode: "0644"
+
+- name: Create Claude Code's skills folder
+  ansible.builtin.file:
+    path: "{{ home_directory }}/.claude/skills"
+    state: directory
+    mode: "0755"
+
+- name: Show the skills to Claude Code
+  ansible.builtin.file:
+    src: "{{ home_directory }}/.agents/skills/{{ item }}"
+    dest: "{{ home_directory }}/.claude/skills/{{ item }}"
+    state: link
+    # In a dry run the target may not exist yet.
+    force: "{{ ansible_check_mode }}"
+  loop: "{{ agent_skills }}"

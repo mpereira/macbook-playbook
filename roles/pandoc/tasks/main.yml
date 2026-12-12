@@ -1,5 +1,0 @@
----
-- name: Install Pandoc
-  homebrew:
-    name: pandoc
-    state: latest

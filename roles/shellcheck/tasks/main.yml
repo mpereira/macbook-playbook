@@ -1,5 +1,0 @@
----
-- name: Install shellcheck
-  homebrew:
-    name: shellcheck
-    state: latest

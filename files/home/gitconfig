@@ -1,0 +1,56 @@
+# Written by macbook-playbook (files/home/gitconfig). Change it there.
+# Global ignore patterns are in ~/.config/git/ignore, where Git looks by default.
+
+[user]
+	name = Murilo Pereira
+	email = murilo@murilopereira.com
+[github]
+	# Emacs's GitHub packages read it.
+	user = mpereira
+[init]
+	defaultBranch = main
+
+[pull]
+	rebase = true
+[rebase]
+	autoStash = true
+	autoSquash = true
+	# Move the branches stacked under the rebased one along with it.
+	updateRefs = true
+[fetch]
+	prune = true
+[push]
+	# The first push of a branch sets its upstream.
+	autoSetupRemote = true
+
+[merge]
+	# Conflicts also show the text both sides started from.
+	conflictStyle = zdiff3
+[rerere]
+	# Remember how a conflict was resolved and do the same next time.
+	enabled = true
+[diff]
+	algorithm = histogram
+	colorMoved = default
+[commit]
+	# Show the diff below the message being written.
+	verbose = true
+[branch]
+	sort = -committerdate
+[tag]
+	sort = version:refname
+
+[alias]
+	st = status
+	ci = commit
+	br = branch
+	co = checkout
+	df = diff
+	lg = log -p
+	pl = pull
+	ps = push
+	l = log --graph --abbrev-commit --date=relative --pretty=format:'%Cred%h%Creset %C(cyan)%an%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr)%Creset'
+	rbr = for-each-ref --sort=-committerdate refs/heads/
+	amend = commit --amend
+	changes = log --name-status --pretty=format:'%h %cr %cn %Cgreen%s%Creset'
+	changelog = log --pretty=format:' * %s'

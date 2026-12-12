@@ -1,0 +1,12 @@
+# Written by macbook-playbook (files/home/gitignore). Change it there.
+# Ignored in every repository: what this Mac and its editors leave behind.
+
+.DS_Store
+
+# Claude Code's working files. It adds this line itself when it's missing.
+**/.claude/.cc-writes/
+
+# Emacs backups, auto-saves and locks.
+*~
+\#*\#
+.\#*

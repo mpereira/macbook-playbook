@@ -1,5 +1,0 @@
----
-- name: Install ripgrep
-  homebrew:
-    name: ripgrep
-    state: latest

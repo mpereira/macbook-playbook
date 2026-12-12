@@ -1,5 +1,0 @@
----
-- name: Install WordNet
-  homebrew:
-    name: wordnet
-    state: latest

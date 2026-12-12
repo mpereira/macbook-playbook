@@ -1,5 +1,0 @@
----
-- name: Install pcsv
-  pip:
-    name: pcsv
-    extra_args: --user
