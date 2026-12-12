@@ -1,6 +1,0 @@
----
-- name: Install vtop
-  npm:
-    name: vtop
-    global: yes
-  become: yes

@@ -1,5 +1,0 @@
----
-- name: Install ctags
-  homebrew:
-    name: ctags
-    state: latest

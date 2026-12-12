@@ -1,5 +1,0 @@
----
-- name: Install terminal-notifier
-  homebrew:
-    name: terminal-notifier
-    state: latest

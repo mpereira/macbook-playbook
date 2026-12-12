@@ -1,3 +1,0 @@
----
-- name: Install jpeg
-  homebrew: name=jpeg state=present

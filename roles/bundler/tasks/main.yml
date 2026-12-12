@@ -1,5 +1,0 @@
----
-- name: Install bundler
-  gem:
-    name: bundler
-    state: latest

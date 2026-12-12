@@ -1,0 +1,144 @@
+---
+# The few macOS settings worth keeping. Everything else stays at the macOS
+# default, or is a one-time choice in System Settings.
+
+- name: Require a computer name that is also a valid host name
+  ansible.builtin.assert:
+    that: computer_name is match('^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$')
+    fail_msg: Set computer_name in vars.yml to letters, digits and inner hyphens.
+  when: computer_name | length > 0
+
+# HostName is unset on a new Mac, so scutil --get fails for it.
+- name: Read the computer's names
+  ansible.builtin.command:
+    argv: [/usr/sbin/scutil, --get, "{{ item }}"]
+  loop: [ComputerName, LocalHostName, HostName]
+  register: macos_names
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: computer_name | length > 0
+
+- name: Set the computer's names
+  ansible.builtin.command:
+    argv: [/usr/sbin/scutil, --set, "{{ item.item }}", "{{ computer_name }}"]
+  loop: "{{ macos_names.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.rc != 0 or item.stdout != computer_name
+  become: true
+  changed_when: true
+
+- name: Configure the Dock
+  community.general.osx_defaults:
+    domain: com.apple.dock
+    key: "{{ item.key }}"
+    type: "{{ item.type }}"
+    value: "{{ item.value }}"
+  loop:
+    - {key: autohide, type: bool, value: true}
+    - {key: orientation, type: string, value: left}
+    # Show only running apps.
+    - {key: static-only, type: bool, value: true}
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Restart the Dock
+
+- name: Configure Finder
+  community.general.osx_defaults:
+    domain: com.apple.finder
+    key: "{{ item.key }}"
+    type: "{{ item.type }}"
+    value: "{{ item.value }}"
+  loop:
+    - {key: AppleShowAllFiles, type: bool, value: true}
+    # List view.
+    - {key: FXPreferredViewStyle, type: string, value: Nlsv}
+    - {key: _FXSortFoldersFirst, type: bool, value: true}
+    # Search the current folder, not the whole Mac.
+    - {key: FXDefaultSearchScope, type: string, value: SCcf}
+    - {key: ShowPathbar, type: bool, value: true}
+    # Hide recent tags in the sidebar. The next task hides the others.
+    - {key: ShowRecentTags, type: bool, value: false}
+    # Let Command+Q quit Finder, which closes all its windows.
+    - {key: QuitMenuItem, type: bool, value: true}
+    # Don't show files and disks on the desktop. They stay in ~/Desktop.
+    - {key: CreateDesktop, type: bool, value: false}
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Restart Finder
+
+- name: Hide the tags in Finder's sidebar
+  ansible.builtin.command:
+    argv: "{{ [playbook_dir ~ '/files/hide-finder-tags'] + (['--check'] if ansible_check_mode else []) }}"
+  register: finder_tags
+  changed_when: finder_tags.stdout | length > 0
+  check_mode: false
+  notify: Restart Finder
+
+# A new Mac puts Photos and other widgets on the desktop. This is System
+# Settings > Desktop & Dock > Show Widgets: On Desktop.
+- name: Hide the widgets on the desktop
+  community.general.osx_defaults:
+    domain: com.apple.WindowManager
+    key: StandardHideWidgets
+    type: bool
+    value: true
+  notify: Restart the window manager
+
+- name: Keep .DS_Store files off network and USB volumes
+  community.general.osx_defaults:
+    domain: com.apple.desktopservices
+    key: "{{ item }}"
+    type: bool
+    value: true
+  loop: [DSDontWriteNetworkStores, DSDontWriteUSBStores]
+
+- name: Configure every app
+  community.general.osx_defaults:
+    domain: NSGlobalDomain
+    key: "{{ item.key }}"
+    type: bool
+    value: "{{ item.value }}"
+  loop:
+    - {key: AppleShowAllExtensions, value: true}
+    # Scroll with no smooth-scrolling animation. Apps read it when they start.
+    - {key: NSScrollAnimationEnabled, value: false}
+  loop_control:
+    label: "{{ item.key }}"
+  notify: Restart Finder
+
+# Caps Lock acts as Control on every keyboard, built-in and external. hidutil
+# applies the mapping at once, but only until logout, so a LaunchAgent applies
+# it again at every login. System Settings' Modifier Keys pane doesn't show it.
+- name: Create the LaunchAgents folder
+  ansible.builtin.file:
+    path: "{{ home_directory }}/Library/LaunchAgents"
+    state: directory
+    mode: "0755"
+
+- name: Map Caps Lock to Control at every login
+  ansible.builtin.copy:
+    dest: "{{ home_directory }}/Library/LaunchAgents/{{ macos_caps_lock_agent }}.plist"
+    mode: "0644"
+    validate: /usr/bin/plutil -lint %s
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+        <key>Label</key>
+        <string>{{ macos_caps_lock_agent }}</string>
+        <key>ProgramArguments</key>
+        <array>
+          <string>/usr/bin/hidutil</string>
+          <string>property</string>
+          <string>--set</string>
+          <!-- Caps Lock (0x700000039) to left Control (0x7000000E0). -->
+          <string>{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0x700000039,"HIDKeyboardModifierMappingDst":0x7000000E0}]}</string>
+        </array>
+        <key>RunAtLoad</key>
+        <true/>
+      </dict>
+      </plist>
+  notify: Reload the Caps Lock agent

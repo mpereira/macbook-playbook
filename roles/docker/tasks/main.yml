@@ -1,7 +1,0 @@
----
-- name: Install Docker
-  homebrew_cask:
-    name: docker
-    state: latest
-
-# TODO: open it if it was just installed for the first time?

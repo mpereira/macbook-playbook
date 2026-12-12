@@ -1,5 +1,0 @@
----
-- name: Install ngrep
-  homebrew:
-    name: ngrep
-    state: latest

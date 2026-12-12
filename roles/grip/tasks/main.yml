@@ -1,5 +1,0 @@
----
-- name: Install Grip
-  pip:
-    name: grip
-    extra_args: --user

@@ -1,0 +1,55 @@
+# Written by macbook-playbook (files/home/zshrc). Change it there.
+# Interactive shells only. PATH and other variables are in ~/.zprofile.
+
+# Emacs's M-x shell does its own editing and can't draw a prompt with colors.
+if [[ $TERM == dumb ]]; then
+  unsetopt zle
+  PROMPT='%~ $ '
+  return
+fi
+
+# History, shared between open shells. A command that starts with a space
+# isn't saved.
+HISTFILE=~/.zsh_history
+HISTSIZE=100000
+SAVEHIST=100000
+setopt share_history hist_ignore_all_dups hist_ignore_space hist_reduce_blanks
+
+# Let a pasted command have # comments.
+setopt interactive_comments
+
+# Completion. `brew shellenv` in ~/.zprofile adds Homebrew's to fpath.
+autoload -Uz compinit && compinit
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-z}={A-Z}'
+
+# Emacs keys. Up and Down search the history for what's already typed.
+bindkey -e
+autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
+zle -N up-line-or-beginning-search
+zle -N down-line-or-beginning-search
+bindkey '^[[A' up-line-or-beginning-search
+bindkey '^[[B' down-line-or-beginning-search
+
+# Edit in the running Emacs, or in vim when no Emacs server is running.
+if (( $+commands[emacsclient] )); then
+  export EDITOR=emacsclient ALTERNATE_EDITOR=vim
+else
+  export EDITOR=vim
+fi
+
+# Prompt: the last command's exit status when it failed, then
+#   user at host in directory branch
+#   $
+autoload -Uz vcs_info add-zsh-hook
+add-zsh-hook precmd vcs_info
+zstyle ':vcs_info:*' enable git
+zstyle ':vcs_info:git:*' formats ' %F{yellow}%b%f'
+zstyle ':vcs_info:git:*' actionformats ' %F{yellow}%b (%a)%f'
+setopt prompt_subst
+PROMPT=$'%(?..%F{red}%? ↵%f\n)%F{green}%n%f at %F{cyan}%m%f in %F{blue}%~%f${vcs_info_msg_0_}\n$ '
+
+# Added by LM Studio CLI (lms)
+export PATH="$PATH:/Users/mpereira/.lmstudio/bin"
+# End of LM Studio CLI section
+

@@ -1,5 +1,0 @@
----
-- name: Install JMeter
-  homebrew:
-    name: jmeter
-    state: latest

@@ -1,0 +1,89 @@
+---
+# One play for this Mac. Each task file is a tag: run part of it with --tags.
+# bootstrap.sh runs what a fresh Mac needs first (system, packages, agents) and
+# make base everything that needs neither secrets nor a long wait. make
+# provision runs it all, with mpereira-org's private vars.
+- name: Provision this MacBook
+  hosts: localhost
+  connection: local
+  gather_subset: [min]
+  vars_files:
+    - vars.yml
+  tasks:
+    - name: System
+      ansible.builtin.import_tasks: tasks/system.yml
+      tags: [system]
+
+    - name: Packages
+      ansible.builtin.import_tasks: tasks/packages.yml
+      tags: [packages]
+
+    # Last, because it turns on the sandbox for Claude Code on this Mac.
+    - name: Coding agents
+      ansible.builtin.import_tasks: tasks/agents.yml
+      tags: [agents]
+
+    - name: Mac settings
+      ansible.builtin.import_tasks: tasks/macos.yml
+      tags: [macos]
+
+    - name: Emacs
+      ansible.builtin.import_tasks: tasks/emacs.yml
+      tags: [emacs]
+
+    - name: Home folder
+      ansible.builtin.import_tasks: tasks/home.yml
+      tags: [home]
+
+    - name: Rectangle
+      ansible.builtin.import_tasks: tasks/rectangle.yml
+      tags: [rectangle]
+
+    - name: Finicky
+      ansible.builtin.import_tasks: tasks/finicky.yml
+      tags: [finicky]
+
+    - name: OpenZFS
+      ansible.builtin.import_tasks: tasks/zfs.yml
+      tags: [zfs]
+
+    - name: Music Player Daemon
+      ansible.builtin.import_tasks: tasks/mpd.yml
+      tags: [mpd]
+
+  handlers:
+    - name: Restart the Dock
+      ansible.builtin.command: /usr/bin/killall Dock
+      changed_when: true
+
+    - name: Restart Finder
+      ansible.builtin.command: /usr/bin/killall Finder
+      changed_when: true
+
+    - name: Restart the window manager
+      ansible.builtin.command: /usr/bin/killall WindowManager
+      changed_when: true
+
+    # Loading the agent runs it, which applies the mapping now.
+    - name: Unload the Caps Lock agent
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts.user_uid }}/{{ macos_caps_lock_agent }}"]
+      register: macos_caps_lock_bootout
+      failed_when: false
+      changed_when: macos_caps_lock_bootout.rc == 0
+      listen: Reload the Caps Lock agent
+
+    - name: Load the Caps Lock agent
+      ansible.builtin.command:
+        argv:
+          - /bin/launchctl
+          - bootstrap
+          - "gui/{{ ansible_facts.user_uid }}"
+          - "{{ home_directory }}/Library/LaunchAgents/{{ macos_caps_lock_agent }}.plist"
+      changed_when: true
+      listen: Reload the Caps Lock agent
+
+    - name: Restart gpg-agent
+      ansible.builtin.command:
+        argv: ["{{ homebrew_prefix }}/bin/gpgconf", --kill, gpg-agent]
+      changed_when: true

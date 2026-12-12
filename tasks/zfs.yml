@@ -1,0 +1,50 @@
+---
+# OpenZFS, for the tank pool. Installed once and never upgraded here: an
+# upgrade replaces the kernel extension, and Homebrew force-exports every pool
+# first. To upgrade, stop what uses the pool, then run
+#   sudo zpool export -a && brew upgrade --cask openzfs
+#
+# The first install needs a person. Allow the extension in System Settings >
+# Privacy & Security, which restarts into Recovery to allow kernel extensions.
+
+- name: Check whether OpenZFS is installed
+  ansible.builtin.stat:
+    path: /usr/local/zfs/bin/zpool
+  register: zfs_zpool
+
+- name: Install OpenZFS
+  community.general.homebrew_cask:
+    name: openzfs
+    state: present
+  when: not zfs_zpool.stat.exists
+
+# The read cache (ARC) may otherwise grow to almost half the memory, and on the
+# last Mac it did while the Mac was swapping. Read at boot, before the pools
+# are imported.
+- name: Create the OpenZFS settings folder
+  ansible.builtin.file:
+    path: /etc/zfs
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0755"
+  become: true
+
+- name: Limit the ZFS read cache
+  ansible.builtin.lineinfile:
+    path: /etc/zfs/zsysctl.conf
+    regexp: '^\s*kstat\.zfs\.darwin\.tunable\.zfs_arc\.max\s*='
+    line: "kstat.zfs.darwin.tunable.zfs_arc.max={{ zfs_arc_max_bytes }}"
+    create: true
+    owner: root
+    group: wheel
+    mode: "0644"
+  become: true
+
+- name: Explain how to finish a first install
+  ansible.builtin.debug:
+    msg: >-
+      Allow the OpenZFS extension in System Settings > Privacy & Security and
+      restart. Afterwards `zfs version` shows the same version twice, and
+      `sudo zpool import tank` mounts the pool.
+  when: not zfs_zpool.stat.exists

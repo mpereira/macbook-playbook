@@ -1,5 +1,0 @@
----
-- name: Install p7zip
-  homebrew:
-    name: p7zip
-    state: latest
