@@ -224,3 +224,77 @@
       </dict>
       </plist>
   notify: Reload the Caps Lock agent
+
+# Only the backquote key differs from "US International - PC": it types ` at
+# once. While it waits for a letter, Safari ignores Command+`, so you can't
+# switch between its windows.
+- name: Create the keyboard layouts folder
+  ansible.builtin.file:
+    path: "{{ home_directory }}/Library/Keyboard Layouts"
+    state: directory
+    mode: "0755"
+
+- name: Install the US International Backquote keyboard layout
+  ansible.builtin.copy:
+    src: us-international-backquote.keylayout
+    dest: "{{ home_directory }}/Library/Keyboard Layouts/"
+    mode: "0644"
+
+- name: Read the selected keyboard layout
+  ansible.builtin.command:
+    argv: [/usr/bin/defaults, read, com.apple.HIToolbox, AppleCurrentKeyboardLayoutInputSourceID]
+  register: keyboard_layout
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# macOS ignores a script that enables the layout, without an error. It also
+# keeps one of its own layouts enabled, such as U.S.
+- name: Say how to select the keyboard layout
+  ansible.builtin.debug:
+    msg: >-
+      In System Settings > Keyboard > Input Sources > Edit, click + and add Others > US International Backquote.
+      Then choose it in the input menu in the menu bar, and run the macos tag again to hide that menu.
+  when: keyboard_layout.stdout != 'org.unknown.keylayout.USInternationalBackquote'
+
+# Only once the layout is selected, because the menu is where you select it.
+- name: Hide the input menu in the menu bar
+  community.general.osx_defaults:
+    domain: com.apple.TextInputMenu
+    key: visible
+    type: bool
+    value: false
+  when: keyboard_layout.stdout == 'org.unknown.keylayout.USInternationalBackquote'
+  notify: Restart the input menu
+
+# With two layouts enabled, Control+Space (60) and Control+Option+Space (61)
+# switch between them instead of reaching Emacs.
+- name: Read the shortcuts that switch keyboard layouts
+  ansible.builtin.command:
+    argv:
+      - /usr/libexec/PlistBuddy
+      - -c
+      - "Print :AppleSymbolicHotKeys:{{ item }}:enabled"
+      - "{{ home_directory }}/Library/Preferences/com.apple.symbolichotkeys.plist"
+  loop: ["60", "61"]
+  register: layout_shortcuts
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Turn off the shortcuts that switch keyboard layouts
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/defaults
+      - write
+      - com.apple.symbolichotkeys
+      - AppleSymbolicHotKeys
+      - -dict-add
+      - "{{ item.item }}"
+      - <dict><key>enabled</key><false/></dict>
+  loop: "{{ layout_shortcuts.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout != 'false'
+  changed_when: true
+  notify: Apply the keyboard shortcuts
