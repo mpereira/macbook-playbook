@@ -43,3 +43,42 @@
     mode: "0644"
     backup: true
   become: true
+
+- name: Set Codex's default model
+  community.general.ini_file:
+    path: "{{ home_directory }}/.codex/config.toml"
+    option: model
+    value: '"{{ codex_model }}"'
+    mode: "0600"
+
+# Skills for Claude Code, Codex and Antigravity, kept in files/skills. Codex and
+# Antigravity read ~/.agents/skills, and Claude Code reads only its own folder.
+# brief, build, converge and review work together. mpereira-org's pull requests
+# need converge's bin/agent-review.
+- name: Install the agent skills
+  ansible.builtin.copy:
+    src: skills/
+    dest: "{{ home_directory }}/.agents/skills/"
+    mode: preserve
+    directory_mode: "0755"
+
+- name: Set the default models for reviews
+  ansible.builtin.copy:
+    content: "{{ agent_review_defaults | to_nice_json(indent=2) }}\n"
+    dest: "{{ home_directory }}/.agents/converge.json"
+    mode: "0644"
+
+- name: Create Claude Code's skills folder
+  ansible.builtin.file:
+    path: "{{ home_directory }}/.claude/skills"
+    state: directory
+    mode: "0755"
+
+- name: Show the skills to Claude Code
+  ansible.builtin.file:
+    src: "{{ home_directory }}/.agents/skills/{{ item }}"
+    dest: "{{ home_directory }}/.claude/skills/{{ item }}"
+    state: link
+    # In a dry run the target may not exist yet.
+    force: "{{ ansible_check_mode }}"
+  loop: "{{ agent_skills }}"

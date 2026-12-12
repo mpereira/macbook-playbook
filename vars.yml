@@ -298,3 +298,21 @@ claude_managed_settings:
       denyRead: "{{ claude_read_protected_paths }}"
   # Keep the restrictions the desktop app passes to Claude Code.
   parentSettingsBehavior: merge
+
+# What Codex uses by default, in its app, its CLI and converge's reviews.
+codex_model: gpt-6.3-astra
+
+# The folders in files/skills.
+agent_skills: [asd-ste100, brief, build, converge, review]
+
+# ~/.agents/converge.json: which models review whose work in converge's review
+# rounds, and what to fall back to. A task can override them.
+agent_review_defaults:
+  default_reviewers_by_author:
+    claude: [codex, gemini]
+    gemini: [codex, claude]
+    codex: [gemini, claude]
+  providers:
+    codex: {model: "{{ codex_model }}", effort: high}
+    claude: {model: claude-opus-5-5, effort: high}
+    gemini: {model: gemini-4-neon-high, effort: null}
