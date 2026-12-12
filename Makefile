@@ -8,7 +8,8 @@ bootstrap:
 	./bootstrap.sh
 
 # Everything that needs neither secrets nor a long wait, with Touch ID for
-# sudo. Emacs (--tags emacs) and OpenZFS (--tags zfs) run on their own.
+# sudo. Emacs (--tags emacs) and OpenZFS (--tags zfs) run on their own, and the
+# Macs' names and the backups need the private vars: make provision.
 .PHONY: base
 base:
 	$(ANSIBLE_PLAYBOOK) site.yml --tags $(PUBLIC_TAGS) $(ARGS)
