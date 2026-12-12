@@ -2,11 +2,27 @@
 # The few macOS settings worth keeping. Everything else stays at the macOS
 # default, or is a one-time choice in System Settings.
 
-- name: Require a computer name that is also a valid host name
+- name: Require different names that are also valid host names
   ansible.builtin.assert:
-    that: computer_name is match('^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$')
-    fail_msg: Set computer_name in vars.yml to letters, digits and inner hyphens.
-  when: computer_name | length > 0
+    that:
+      - hostnames.values() | reject('match', '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$') | list | length == 0
+      - hostnames.values() | map('lower') | unique | list | length == hostnames | length
+    fail_msg: Give each Mac in hostnames a different name of letters, digits and inner hyphens.
+    quiet: true
+
+- name: Read this Mac's serial number
+  ansible.builtin.command:
+    argv: [/usr/sbin/ioreg, -rd1, -c, IOPlatformExpertDevice]
+  register: macos_platform
+  changed_when: false
+  check_mode: false
+
+- name: Look up this Mac's name
+  ansible.builtin.set_fact:
+    computer_name: "{{ hostnames[macos_serial_number] | default('') }}"
+  vars:
+    macos_serial_number: >-
+      {{ macos_platform.stdout | regex_search('"IOPlatformSerialNumber" = "([^"]+)"', '\1') | first }}
 
 # HostName is unset on a new Mac, so scutil --get fails for it.
 - name: Read the computer's names

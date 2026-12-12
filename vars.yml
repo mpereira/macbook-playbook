@@ -25,9 +25,18 @@ homebrew_trusted_casks:
 # macOS ####################################################################
 #############################################################################
 
-# The computer's name, local host name and host name, all the same. Empty
-# leaves the names macOS chose.
-computer_name: pluto
+# Each Mac's name, by its serial number: the computer's name, local host name
+# and host name, all the same.
+#
+#   hostnames:
+#     ABC123DEF4: kitchen
+#     GHI567JKL8: office
+#
+# Set it in the private vars, so make base leaves the names alone. A Mac that
+# isn't listed keeps its own. The backups tell the Macs apart by this name: see
+# "Several Macs" in files/mpereira-backup/README.md. To read a serial number:
+#   ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformSerialNumber/ {print $4}'
+hostnames: {}
 
 # The LaunchAgent that maps Caps Lock to Control at login.
 macos_caps_lock_agent: org.mpereira.caps-lock-to-control
@@ -99,6 +108,31 @@ emacs_file_types:
 
 # Seconds a secret's keychain stays unlocked after its last read.
 touch_id_secret_idle_timeout_seconds: 60
+
+#############################################################################
+# mpereira-backup ##########################################################
+#############################################################################
+
+# Where the tool is installed. Full Disk Access is given to the launcher, so
+# moving it needs a new grant.
+mpereira_backup_lib_dir: /usr/local/lib/mpereira-backup
+mpereira_backup_bin: /usr/local/bin/mpereira-backup
+mpereira_backup_launcher: /usr/local/bin/mpereira-backup-launch
+
+mpereira_backup_config_file: "{{ home_directory }}/.config/mpereira-backup/config.json"
+mpereira_backup_state_dir: "{{ home_directory }}/.local/state/mpereira-backup"
+
+# The settings of config.json, as YAML, and the files with secrets that they
+# name ({path: ..., content: ...}, written readable only by you). Both come from
+# the private vars. While the settings are empty, only the tool is installed: no
+# settings file and no LaunchAgent. See files/mpereira-backup/README.md.
+mpereira_backup_config: {}
+mpereira_backup_secret_files: []
+
+# The LaunchAgent that starts "mpereira-backup run".
+mpereira_backup_launch_agent: true
+mpereira_backup_label: org.mpereira.backup
+mpereira_backup_interval_seconds: 3600
 
 #############################################################################
 # Claude Code ##############################################################
