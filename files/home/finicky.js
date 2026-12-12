@@ -1,5 +1,9 @@
 export default {
   defaultBrowser: "Safari",
+  options: {
+    // No icon in the menu bar.
+    hideIcon: true,
+  },
   rewrite: [
     {
       match: url =>

@@ -124,6 +124,72 @@
     label: "{{ item.key }}"
   notify: Restart Finder
 
+# 18 always shows the icon.
+- name: Show the volume in the menu bar
+  community.general.osx_defaults:
+    domain: com.apple.controlcenter
+    host: currentHost
+    key: Sound
+    type: int
+    value: 18
+  notify: Restart Control Center
+
+# Command+Space still opens Spotlight.
+- name: Hide Spotlight's icon in the menu bar
+  community.general.osx_defaults:
+    domain: com.apple.Spotlight
+    host: currentHost
+    key: MenuItemHidden
+    type: int
+    value: 1
+  notify: Restart Control Center
+
+# Antigravity shows its icon while it may run in the background, so without the
+# icon it quits when its last window closes. Finicky's is in
+# files/home/finicky.js. Siri's can't be set here: macOS 27 ignores
+# StatusMenuVisible, so turn it off in System Settings > Menu Bar.
+- name: Hide the apps' icons in the menu bar
+  ansible.builtin.command:
+    argv: "{{ [playbook_dir ~ '/files/set-json-setting'] + (['--check'] if ansible_check_mode else [])
+              + [item.file, item.key, item.value, item.app] }}"
+  loop:
+    - app: Claude
+      file: ~/Library/Application Support/Claude/claude_desktop_config.json
+      key: preferences.menuBarEnabled
+      value: "false"
+    - app: Antigravity
+      file: ~/Library/Application Support/Antigravity/app_storage.json
+      key: runInBackground
+      value: '"false"'
+  loop_control:
+    label: "{{ item.app }}"
+  register: macos_app_icons
+  changed_when: "'changed' in macos_app_icons.stdout"
+  check_mode: false
+
+- name: Say which apps to quit to hide their icons
+  ansible.builtin.debug:
+    msg: "{{ item.item.app }} is running. Quit it and run the macos tag again from Terminal.app to hide its icon."
+  loop: "{{ macos_app_icons.results | selectattr('stdout', 'equalto', 'running') | list }}"
+  loop_control:
+    label: "{{ item.item.app }}"
+
+# The ChatGPT app, which includes Codex, shares Codex's settings file. It reads
+# this when it starts.
+- name: Create the Codex settings folder
+  ansible.builtin.file:
+    path: "{{ home_directory }}/.codex"
+    state: directory
+    mode: "0755"
+
+- name: Hide ChatGPT's icon in the menu bar
+  community.general.ini_file:
+    path: "{{ home_directory }}/.codex/config.toml"
+    section: desktop
+    option: mac-menu-bar-enabled
+    value: "false"
+    mode: "0600"
+
 # Caps Lock acts as Control on every keyboard, built-in and external. hidutil
 # applies the mapping at once, but only until logout, so a LaunchAgent applies
 # it again at every login. System Settings' Modifier Keys pane doesn't show it.

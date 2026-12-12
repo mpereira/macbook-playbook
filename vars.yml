@@ -18,6 +18,14 @@ secretive_agent_socket: "{{ home_directory }}/Library/Containers/com.maxgoedjen.
 homebrew_trusted_formulae:
   - krodak/tap/clickup-cli
   - "daviderestivo/emacs-head/{{ emacs_formula }}"
+  # Never installed, but when Homebrew links one version of a formula it loads
+  # every other version in the tap, and stops at the first untrusted one.
+  - daviderestivo/emacs-head/emacs-head@26
+  - daviderestivo/emacs-head/emacs-head@27
+  - daviderestivo/emacs-head/emacs-head@28
+  - daviderestivo/emacs-head/emacs-head@29
+  - daviderestivo/emacs-head/emacs-head@30
+  - daviderestivo/emacs-head/emacs-head@31
 homebrew_trusted_casks:
   - kitlangton/tap/scrawl
 
@@ -75,9 +83,9 @@ emacs_icon: liquid-glass
 
 # What Finder opens with Emacs. An entry that starts with a dot is a filename
 # extension, any other a uniform type identifier (UTI), which covers every
-# extension macOS maps to it. Extensions macOS doesn't know (.org, .clj, .toml)
-# only work as extensions. HTML, CSV, RTF and the broad public.text are left
-# out, so they keep opening in their usual apps.
+# extension macOS maps to it. An extension that neither macOS nor Emacs knows
+# must also be in emacs_declared_extensions. HTML, CSV, RTF and the broad
+# public.text are left out, so they keep opening in their usual apps.
 emacs_file_types:
   - public.plain-text
   - public.source-code
@@ -94,13 +102,18 @@ emacs_file_types:
   - .clj
   - .cljs
   - .cljc
-  - .edn
+  # .edn: macOS takes it for an Adobe DRM key.
+  - com.adobe.edn
   - .bb
   - .toml
   - .conf
   - .env
   - .rs
   - .tsx
+
+# Extensions that Emacs.app describes to macOS, which refuses to set a default
+# app for a file type it doesn't know.
+emacs_declared_extensions: [clj, cljs, cljc, bb, toml, conf, env, rs, tsx]
 
 #############################################################################
 # touch-id-secret ##########################################################

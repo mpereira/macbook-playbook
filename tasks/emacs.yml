@@ -4,7 +4,8 @@
 # files. The first build takes a long time. Like the Brewfile, this installs
 # Emacs once and doesn't upgrade it: to rebuild from the latest commit, run
 # `brew upgrade --fetch-HEAD {{ emacs_formula }}` (or uninstall it to change
-# emacs_build_options), then run --tags emacs again.
+# emacs_build_options), then run --tags packages,emacs: uninstalling also
+# removes Homebrew's trust in the formula, and packages adds it again.
 
 - name: Add the Emacs tap
   community.general.homebrew_tap:
@@ -49,6 +50,15 @@
     fi
   register: emacs_icon_result
   changed_when: "'changed' in emacs_icon_result.stdout"
+
+# In the Homebrew app too, for the same reason. Homebrew's signature doesn't
+# cover Info.plist, so the app still opens.
+- name: Describe the file types macOS doesn't know
+  ansible.builtin.command:
+    argv: "{{ [playbook_dir ~ '/files/declare-file-types', homebrew_prefix ~ '/opt/' ~ emacs_formula ~ '/Emacs.app']
+              + emacs_declared_extensions }}"
+  register: emacs_declared_types
+  changed_when: "'changed' in emacs_declared_types.stdout"
 
 # Spotlight lists apps only from real bundles, not symlinks, so copy the app.
 # The copy still loads its Lisp files from the Cellar, so copy it again after
