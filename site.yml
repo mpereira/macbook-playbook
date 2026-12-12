@@ -51,6 +51,11 @@
       ansible.builtin.import_tasks: tasks/mpd.yml
       tags: [mpd]
 
+    # After the Mac settings, which set the host name that the backups record.
+    - name: Backups
+      ansible.builtin.import_tasks: tasks/backup.yml
+      tags: [backup]
+
   handlers:
     - name: Restart the Dock
       ansible.builtin.command: /usr/bin/killall Dock
