@@ -1,5 +1,0 @@
----
-- name: Install Codex CLI
-  homebrew_cask:
-    name: codex
-    state: latest

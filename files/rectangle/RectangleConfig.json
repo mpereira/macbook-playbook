@@ -1,0 +1,393 @@
+{
+  "bundleId" : "com.knollsoft.Rectangle",
+  "defaults" : {
+    "SUEnableAutomaticChecks" : {
+      "bool" : false
+    },
+    "allowAnyShortcut" : {
+      "bool" : true
+    },
+    "almostMaximizeHeight" : {
+      "float" : 0
+    },
+    "almostMaximizeWidth" : {
+      "float" : 0
+    },
+    "altThirdCycle" : {
+      "int" : 0
+    },
+    "alternateDefaultShortcuts" : {
+      "bool" : true
+    },
+    "alwaysAccountForStage" : {
+      "int" : 0
+    },
+    "applyGapsToMaximize" : {
+      "int" : 0
+    },
+    "applyGapsToMaximizeHeight" : {
+      "int" : 0
+    },
+    "attemptMatchOnNextPrevDisplay" : {
+      "int" : 0
+    },
+    "autoMaximize" : {
+      "int" : 0
+    },
+    "blurAppearance" : {
+      "int" : 0
+    },
+    "cascadeAllDeltaSize" : {
+      "float" : 30
+    },
+    "centerAcrossDisplays" : {
+      "int" : 0
+    },
+    "centerHalfCycles" : {
+      "int" : 0
+    },
+    "centeredDirectionalMove" : {
+      "int" : 0
+    },
+    "cooperativeCornerResize" : {
+      "bool" : false
+    },
+    "cornerCycleExpansionAxis" : {
+      "int" : 0
+    },
+    "cornerSnapAreaSize" : {
+      "float" : 20
+    },
+    "curtainChangeSize" : {
+      "int" : 0
+    },
+    "cycleSizesIsChanged" : {
+      "bool" : false
+    },
+    "cyclingOverlapMaxCascade" : {
+      "int" : 1
+    },
+    "cyclingOverlapOffset" : {
+      "int" : 0
+    },
+    "cyclingOverlapOffsetSize" : {
+      "float" : 11
+    },
+    "directAnimationNativeResizeApps" : {
+
+    },
+    "disabledApps" : {
+
+    },
+    "doubleClickTitleBar" : {
+      "int" : 0
+    },
+    "doubleClickTitleBarIgnoredApps" : {
+
+    },
+    "doubleClickTitleBarRestore" : {
+      "int" : 0
+    },
+    "dragFromStage" : {
+      "int" : 0
+    },
+    "enhancedUI" : {
+      "int" : 4
+    },
+    "experimentalWindowAnimations" : {
+      "bool" : false
+    },
+    "footprintAlpha" : {
+      "double" : 0.3
+    },
+    "footprintAnimationDurationMultiplier" : {
+      "float" : 0
+    },
+    "footprintBlur" : {
+      "bool" : false
+    },
+    "footprintBorderWidth" : {
+      "float" : 2
+    },
+    "footprintColor" : {
+
+    },
+    "footprintFade" : {
+      "int" : 0
+    },
+    "fullIgnoreBundleIds" : {
+
+    },
+    "gapSize" : {
+      "float" : 0
+    },
+    "greenButtonOverride" : {
+      "bool" : false
+    },
+    "halvesPreserveOtherAxisSize" : {
+      "bool" : false
+    },
+    "hapticFeedbackOnSnap" : {
+      "int" : 0
+    },
+    "hideMenubarIcon" : {
+      "bool" : false
+    },
+    "horizontalSplitRatio" : {
+      "float" : 50
+    },
+    "ignoreDragSnapToo" : {
+      "int" : 0
+    },
+    "ignoreMenuBar" : {
+      "int" : 0
+    },
+    "ignoreShortcutsInMissionControl" : {
+      "bool" : true
+    },
+    "ignoredSnapAreas" : {
+      "int" : 0
+    },
+    "landscapeSnapAreas" : {
+      "string" : "[1,{\"action\":15},3,{\"action\":16},6,{\"action\":13},7,{\"compound\":-4},5,{\"compound\":-3},8,{\"action\":14},2,{\"action\":2},4,{\"compound\":-2}]"
+    },
+    "launchOnLogin" : {
+      "bool" : false
+    },
+    "minimumWindowHeight" : {
+      "double" : 0.25
+    },
+    "minimumWindowWidth" : {
+      "double" : 0.25
+    },
+    "missionControlDragging" : {
+      "int" : 0
+    },
+    "missionControlDraggingAllowedOffscreenDistance" : {
+      "float" : 25
+    },
+    "missionControlDraggingDisallowedDuration" : {
+      "int" : 250
+    },
+    "mouseButtonShortcutsUseWindowUnderCursor" : {
+      "bool" : false
+    },
+    "moveCursor" : {
+      "int" : 0
+    },
+    "moveCursorAcrossDisplays" : {
+      "int" : 0
+    },
+    "moveFixedSizeToEdge" : {
+      "int" : 1
+    },
+    "newWindowAction" : {
+
+    },
+    "notifiedOfProblemApps" : {
+      "bool" : false
+    },
+    "obtainWindowOnClick" : {
+      "int" : 0
+    },
+    "portraitSnapAreas" : {
+
+    },
+    "relaunchOpensMenu" : {
+      "bool" : false
+    },
+    "repeatedMaximizeRestoresPrevious" : {
+      "bool" : false
+    },
+    "resizeOnDirectionalMove" : {
+      "bool" : false
+    },
+    "screenEdgeGapBottom" : {
+      "float" : 0
+    },
+    "screenEdgeGapLeft" : {
+      "float" : 0
+    },
+    "screenEdgeGapRight" : {
+      "float" : 0
+    },
+    "screenEdgeGapTop" : {
+      "float" : 0
+    },
+    "screenEdgeGapTopNotch" : {
+      "double" : -1
+    },
+    "screenEdgeGapsOnMainScreenOnly" : {
+      "bool" : false
+    },
+    "screensOrderedByX" : {
+      "int" : 3
+    },
+    "selectedCycleSizes" : {
+      "int" : 0
+    },
+    "shortEdgeSnapAreaSize" : {
+      "float" : 145
+    },
+    "showAdditionalSizesInMenu" : {
+      "int" : 0
+    },
+    "showAllActionsInMenu" : {
+      "int" : 0
+    },
+    "sixthsSnapArea" : {
+      "int" : 0
+    },
+    "sizeOffset" : {
+      "float" : 0
+    },
+    "skipGapTopEdge" : {
+      "bool" : false
+    },
+    "smallerShrinksMaximizedHeight" : {
+      "bool" : false
+    },
+    "snapBeforeReachingEdges" : {
+      "double" : 0
+    },
+    "snapEdgeMarginBottom" : {
+      "float" : 5
+    },
+    "snapEdgeMarginLeft" : {
+      "float" : 5
+    },
+    "snapEdgeMarginRight" : {
+      "float" : 5
+    },
+    "snapEdgeMarginTop" : {
+      "float" : 5
+    },
+    "snapModifiers" : {
+      "int" : 0
+    },
+    "specifiedHeight" : {
+      "float" : 1050
+    },
+    "specifiedWidth" : {
+      "float" : 1680
+    },
+    "stackBadge" : {
+      "int" : 0
+    },
+    "stackSameSizeOnly" : {
+      "int" : 0
+    },
+    "stageSize" : {
+      "float" : 190
+    },
+    "subsequentExecutionMode" : {
+      "int" : 1
+    },
+    "systemWideMouseDown" : {
+      "int" : 0
+    },
+    "systemWideMouseDownApps" : {
+
+    },
+    "thirdsAndFourthsAcrossDisplays" : {
+      "int" : 0
+    },
+    "tileColumnsMaxWindows" : {
+      "int" : 3
+    },
+    "tileRowsMaxWindows" : {
+      "int" : 3
+    },
+    "todo" : {
+      "int" : 0
+    },
+    "todoApplication" : {
+
+    },
+    "todoMode" : {
+      "bool" : false
+    },
+    "todoSidebarSide" : {
+      "int" : 1
+    },
+    "todoSidebarWidth" : {
+      "float" : 400
+    },
+    "todoSidebarWidthUnit" : {
+      "int" : 1
+    },
+    "traverseSingleScreen" : {
+      "int" : 0
+    },
+    "unsnapRestore" : {
+      "int" : 0
+    },
+    "verticalSixthsCycleTwelfths" : {
+      "int" : 0
+    },
+    "verticalSplitRatio" : {
+      "float" : 50
+    },
+    "widthStepSize" : {
+      "float" : 30
+    },
+    "windowSnapping" : {
+      "int" : 2
+    }
+  },
+  "shortcuts" : {
+    "bottomHalf" : {
+      "keyCode" : 38,
+      "modifierFlags" : 1310720
+    },
+    "centerThird" : {
+      "keyCode" : 42,
+      "modifierFlags" : 1310720
+    },
+    "centerTwoThirds" : {
+      "keyCode" : 45,
+      "modifierFlags" : 1310720
+    },
+    "firstThird" : {
+      "keyCode" : 22,
+      "modifierFlags" : 1310720
+    },
+    "firstTwoThirds" : {
+      "keyCode" : 28,
+      "modifierFlags" : 1310720
+    },
+    "lastThird" : {
+      "keyCode" : 26,
+      "modifierFlags" : 1310720
+    },
+    "lastTwoThirds" : {
+      "keyCode" : 25,
+      "modifierFlags" : 1310720
+    },
+    "leftHalf" : {
+      "keyCode" : 4,
+      "modifierFlags" : 1310720
+    },
+    "maximize" : {
+      "keyCode" : 46,
+      "modifierFlags" : 1310720
+    },
+    "rightHalf" : {
+      "keyCode" : 37,
+      "modifierFlags" : 1310720
+    },
+    "tileColumns" : {
+      "keyCode" : 29,
+      "modifierFlags" : 1310720
+    },
+    "tileRows" : {
+      "keyCode" : 27,
+      "modifierFlags" : 1310720
+    },
+    "topHalf" : {
+      "keyCode" : 40,
+      "modifierFlags" : 1310720
+    }
+  },
+  "version" : "112"
+}

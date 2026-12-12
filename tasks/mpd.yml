@@ -1,0 +1,35 @@
+---
+# Music Player Daemon, playing from the tank ZFS pool (tasks/zfs.yml). The
+# Brewfile installs mpd and mpc. The graphical client, swmpc, is a paid App
+# Store app, so it's installed by hand.
+
+- name: Create MPD's folders
+  ansible.builtin.file:
+    path: "{{ home_directory }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - .mpd
+    - .mpd/playlists
+
+# On macOS MPD doesn't look in ~/.config/mpd, whatever its manual says.
+- name: Configure MPD
+  ansible.builtin.copy:
+    src: home/mpd.conf
+    dest: "{{ home_directory }}/.mpd/mpd.conf"
+    mode: "0644"
+  register: mpd_config
+
+- name: Check whether MPD is installed
+  ansible.builtin.stat:
+    path: "{{ homebrew_prefix }}/opt/mpd"
+  register: mpd_installed
+
+# After a change, restart instead of start: an MPD that can't run is still
+# loaded in launchd, where starting it again fails. A dry run can't ask about
+# the service of a package it didn't install.
+- name: Start MPD now and at every login
+  community.general.homebrew_services:
+    name: mpd
+    state: "{{ 'restarted' if mpd_config is changed else 'present' }}"
+  when: mpd_installed.stat.exists or not ansible_check_mode

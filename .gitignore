@@ -1,8 +1,0 @@
-/*.patch
-/.ansible_vault_password
-/.agents/converge/
-/.agents/plans/
-/.claude/
-/galaxy
-/group_vars/localhost/vars.yml
-/main.retry

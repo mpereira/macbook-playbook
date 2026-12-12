@@ -1,5 +1,0 @@
----
-- name: Install markdown
-  homebrew:
-    name: markdown
-    state: latest

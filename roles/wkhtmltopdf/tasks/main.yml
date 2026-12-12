@@ -1,5 +1,0 @@
----
-- name: Install wkhtmltopdf
-  homebrew_cask:
-    name: wkhtmltopdf 
-    state: latest

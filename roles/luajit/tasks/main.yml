@@ -1,5 +1,0 @@
----
-- name: Install LuaJIT
-  homebrew:
-    name: luajit
-    state: latest

@@ -1,7 +1,0 @@
----
-- name: Install vault
-  npm:
-    name: vault
-    version: "{{ vault_version }}"
-    global: yes
-  become: yes

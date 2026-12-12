@@ -1,0 +1,45 @@
+---
+- name: Create the Claude Code user directory
+  ansible.builtin.file:
+    path: "{{ home_directory }}/.claude"
+    state: directory
+    mode: "0755"
+
+# The sandbox lets commands write inside the store, so it must exist before the
+# first sandboxed pnpm install.
+- name: Create Claude's pnpm store
+  ansible.builtin.file:
+    path: "{{ claude_pnpm_store_directory }}"
+    state: directory
+    mode: "0755"
+
+- name: Create the Claude Code managed settings directory
+  ansible.builtin.file:
+    path: "{{ claude_managed_settings_directory }}"
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0755"
+  become: true
+
+# Root-owned, so Claude can't loosen its own sandbox.
+- name: Install Claude Code managed settings
+  ansible.builtin.copy:
+    content: "{{ claude_managed_settings | to_nice_json(indent=2) }}\n"
+    dest: "{{ claude_managed_settings_directory }}/managed-settings.json"
+    owner: root
+    group: wheel
+    mode: "0644"
+    backup: true
+  become: true
+
+# Loaded into every session: how to run the commands that skip the sandbox.
+- name: Install Claude Code managed instructions
+  ansible.builtin.template:
+    src: claude-managed-CLAUDE.md.j2
+    dest: "{{ claude_managed_settings_directory }}/CLAUDE.md"
+    owner: root
+    group: wheel
+    mode: "0644"
+    backup: true
+  become: true

@@ -1,7 +1,0 @@
----
-- name: Check out the Emacs configuration repository
-  git:
-    repo: "{{ dotemacs_repository }}"
-    dest: "{{ home_directory }}/.emacs.d"
-    update: no
-  when: dotemacs_repository | length > 0
