@@ -4,6 +4,10 @@ state_directory="$HOME/../state"
 /usr/bin/env >>"$state_directory/child-env.log"
 printf 'age-plugin-se %s\n' "$*" >>"$state_directory/argv.log"
 case "$1" in
-  keygen) echo "Public key: age1se1stub"; echo "AGE-PLUGIN-SE-STUB" >"$4" ;;
-  recipients) echo age1se1stub ;;
+  keygen)
+    [[ "$2" == --access-control=any-biometry && "$3" == --pq && "$4" == -o ]] || exit 1
+    echo "AGE-PLUGIN-SE-STUB" >"$5" ;;
+  recipients)
+    [[ "$2" == --pq && "$3" == -i && -f "$4" ]] || exit 1
+    if [[ -f "$state_directory/classical-recipient" ]]; then echo age1se1stub; else echo age1tagpq1stub; fi ;;
 esac
