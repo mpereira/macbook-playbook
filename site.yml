@@ -73,6 +73,16 @@
       ansible.builtin.command: /usr/bin/killall WindowManager
       changed_when: true
 
+    - name: Restart the input menu
+      ansible.builtin.command: /usr/bin/killall TextInputMenuAgent
+      changed_when: true
+
+    # Without this, macOS reads them at the next login.
+    - name: Apply the keyboard shortcuts
+      ansible.builtin.command:
+        argv: [/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings, -u]
+      changed_when: true
+
     # Loading the agent runs it, which applies the mapping now.
     - name: Unload the Caps Lock agent
       ansible.builtin.command:
