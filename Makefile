@@ -1,7 +1,10 @@
-ANSIBLE_PLAYBOOK := /opt/homebrew/bin/ansible-playbook
+# Ansible runs from the uv environment of pyproject.toml, at the versions
+# uv.lock pins. `uv run` installs them into .venv when they are missing.
+UV_RUN           := uv run --frozen
+ANSIBLE_PLAYBOOK := $(UV_RUN) ansible-playbook
 PUBLIC_TAGS      := system,packages,agents,macos,home,rectangle,finicky,mpd
 
-# First run on a fresh Mac: Command Line Tools, Homebrew, Ansible, then the
+# First run on a fresh Mac: Command Line Tools, Homebrew, uv and Ansible, then the
 # public part. Asks for your password once.
 .PHONY: bootstrap
 bootstrap:
@@ -33,11 +36,7 @@ provision:
 check:
 	$(ANSIBLE_PLAYBOOK) site.yml --tags $(PUBLIC_TAGS) --check --diff $(ARGS)
 
-# ansible-lint comes with ansible-core only; point it at the collections that
-# Homebrew's ansible package bundles (community.general).
-ANSIBLE_COLLECTIONS := $(firstword $(wildcard /opt/homebrew/opt/ansible/libexec/lib/python3*/site-packages))
-
 .PHONY: lint
 lint:
 	$(ANSIBLE_PLAYBOOK) site.yml --syntax-check
-	ANSIBLE_COLLECTIONS_PATH=$(ANSIBLE_COLLECTIONS) /opt/homebrew/bin/ansible-lint
+	$(UV_RUN) ansible-lint

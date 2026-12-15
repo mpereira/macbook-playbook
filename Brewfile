@@ -23,7 +23,6 @@ brew "mise"
 brew "uv"
 brew "rustup"
 brew "pandoc"
-brew "ansible-lint"
 
 # Services.
 brew "gh"

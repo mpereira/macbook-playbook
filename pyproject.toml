@@ -1,0 +1,16 @@
+# The Ansible that the Makefile and bootstrap.sh run, through `uv run`, at the
+# versions uv.lock pins. The full ansible package, since the playbook uses the
+# community.general modules it bundles. ansible-lint runs in the same
+# environment, so `make lint` finds those collections without extra paths.
+[project]
+name = "macbook-playbook"
+version = "0"
+requires-python = "==3.14.*"
+dependencies = [
+  "ansible==15.1.0",
+  "ansible-lint==26.11.1",
+]
+
+# Only a place for the dependencies above: there is no Python package to build.
+[tool.uv]
+package = false
