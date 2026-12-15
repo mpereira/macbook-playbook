@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sets up a fresh Mac: Command Line Tools, Homebrew and Ansible, then the public
+# Sets up a fresh Mac: Command Line Tools, Homebrew and uv, then the public
 # part of the playbook (system, packages, agents). It reads no secrets, so it runs
 # before mpereira-org and touch-id-secret exist. Run it in a terminal: it asks for
 # your password once, for sudo, until Touch ID sudo is set up.
@@ -18,6 +18,7 @@ if [[ ! -x /opt/homebrew/bin/brew ]]; then
 fi
 eval "$(/opt/homebrew/bin/brew shellenv)"
 
-brew list ansible >/dev/null 2>&1 || brew install ansible
+# uv installs the Ansible that uv.lock pins on the first run.
+brew list uv >/dev/null 2>&1 || brew install uv
 
-ansible-playbook site.yml --tags system,packages,agents --ask-become-pass "$@"
+uv run --frozen ansible-playbook site.yml --tags system,packages,agents --ask-become-pass "$@"
