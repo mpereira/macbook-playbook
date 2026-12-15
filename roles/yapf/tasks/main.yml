@@ -1,5 +1,0 @@
----
-- name: Install Yapf
-  pip:
-    name: yapf
-    extra_args: --user

@@ -1,5 +1,0 @@
----
-- name: Install MacTeX
-  homebrew_cask:
-    name: mactex-no-gui
-    state: latest

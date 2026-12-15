@@ -1,3 +1,0 @@
----
-gnupg_dmg: "GnuPG-{{ gnupg_version }}.dmg"
-gnupg_volume: "GnuPG {{ gnupg_version }}"

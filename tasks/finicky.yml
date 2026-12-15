@@ -1,0 +1,32 @@
+---
+# Finicky is the default browser: it opens ClickUp links in the ClickUp app and
+# all others in Safari. The Brewfile installs it.
+
+- name: Configure Finicky
+  ansible.builtin.copy:
+    src: home/finicky.js
+    dest: "{{ home_directory }}/.finicky.js"
+    mode: "0644"
+
+- name: Read the default browser
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/osascript
+      - -l
+      - JavaScript
+      - -e
+      - >-
+        ObjC.import('AppKit');
+        const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString('https://example.com'));
+        ObjC.unwrap($.NSBundle.bundleWithURL(app).bundleIdentifier)
+  register: default_browser
+  changed_when: false
+  check_mode: false
+
+# macOS lets only the user change the default browser. Finicky asks when it
+# opens, and this opens it on every run until it's the default.
+- name: Open Finicky, which asks to be the default browser
+  ansible.builtin.command:
+    argv: [/usr/bin/open, -a, /Applications/Finicky.app]
+  when: default_browser.stdout != 'se.johnste.finicky'
+  changed_when: true

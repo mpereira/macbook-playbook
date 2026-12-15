@@ -1,0 +1,101 @@
+---
+# The home folder: SSH, zsh, Git, GnuPG and the Emacs configuration. The files
+# in files/home are copied, not linked: sandboxed agents can write to this
+# repository, and with a link they could change what runs outside the sandbox.
+
+- name: Create the SSH folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ home_directory }}/.ssh"
+    - "{{ home_directory }}/.ssh/config.d"
+
+# Only this line is managed, at the top so that it applies to every host;
+# OrbStack and other apps add their own lines to ~/.ssh/config.
+- name: Read the SSH settings in config.d
+  ansible.builtin.lineinfile:
+    path: "{{ home_directory }}/.ssh/config"
+    line: Include config.d/*
+    insertbefore: BOF
+    create: true
+    mode: "0600"
+
+- name: Connect to GitHub with the Secretive key and post-quantum key exchange
+  ansible.builtin.copy:
+    dest: "{{ home_directory }}/.ssh/config.d/github.conf"
+    mode: "0600"
+    content: |
+      # Written by macbook-playbook (tasks/home.yml).
+      Host github.com
+        IdentityAgent "{{ secretive_agent_socket }}"
+        # Post-quantum hybrid key exchange only. Apple's /etc/ssh/crypto.conf
+        # puts the classical ecdh-sha2-nistp256 first for every host, so ssh
+        # never picks these without this line.
+        KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+
+# zsh reads ~/.zprofile in login shells, which is what Terminal and Ghostty
+# open, and whatever they start inherits the PATH. The block goes after
+# Homebrew's own `brew shellenv` line, so these come first.
+- name: Put the playbook's tools first on the login shell's PATH
+  ansible.builtin.blockinfile:
+    path: "{{ home_directory }}/.zprofile"
+    create: true
+    mode: "0644"
+    marker: "# {mark} ANSIBLE MANAGED: macbook-playbook"
+    block: |
+      # GNU make as make (macOS ships make 3.81), Homebrew's keg-only rustup,
+      # and mise's shims, which run each project's pinned tools.
+      path=(
+        {{ homebrew_prefix }}/opt/make/libexec/gnubin
+        {{ homebrew_prefix }}/opt/rustup/bin
+        $HOME/.local/share/mise/shims
+        $path
+      )
+      # Tools that read SSH_AUTH_SOCK rather than ~/.ssh/config (ssh-add, Git
+      # SSH signing) find Secretive's agent here.
+      export SSH_AUTH_SOCK="{{ secretive_agent_socket }}"
+
+- name: Create the Git configuration folder
+  ansible.builtin.file:
+    path: "{{ home_directory }}/.config/git"
+    state: directory
+    mode: "0755"
+
+# Keeps a copy of a file it replaces, for lines an installer may have added.
+- name: Install the zsh and Git configuration
+  ansible.builtin.copy:
+    src: "home/{{ item.src }}"
+    dest: "{{ home_directory }}/{{ item.dest }}"
+    mode: "0644"
+    backup: true
+  loop:
+    - {src: zshrc, dest: .zshrc}
+    - {src: gitconfig, dest: .gitconfig}
+    - {src: gitignore, dest: .config/git/ignore}
+  loop_control:
+    label: "~/{{ item.dest }}"
+
+- name: Create the GnuPG folder
+  ansible.builtin.file:
+    path: "{{ home_directory }}/.gnupg"
+    state: directory
+    mode: "0700"
+
+# Emacs decrypts secrets.el.gpg with GnuPG; pinentry-mac asks for the
+# passphrase in a macOS dialog.
+- name: Ask for GnuPG passphrases with pinentry-mac
+  ansible.builtin.copy:
+    dest: "{{ home_directory }}/.gnupg/gpg-agent.conf"
+    mode: "0600"
+    content: |
+      pinentry-program {{ homebrew_prefix }}/bin/pinentry-mac
+  notify: Restart gpg-agent
+
+# Cloned once and never updated, so the branch doesn't matter.
+- name: Clone the Emacs configuration  # noqa: latest[git]
+  ansible.builtin.git:
+    repo: "{{ dotemacs_repository }}"
+    dest: "{{ home_directory }}/.emacs.d"
+    update: false

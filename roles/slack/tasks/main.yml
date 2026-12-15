@@ -1,5 +1,0 @@
----
-- name: Install Slack
-  homebrew_cask:
-    name: slack
-    state: latest

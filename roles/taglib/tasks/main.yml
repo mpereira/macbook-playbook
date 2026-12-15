@@ -1,5 +1,0 @@
----
-- name: Install taglib
-  homebrew:
-    name: taglib
-    state: present

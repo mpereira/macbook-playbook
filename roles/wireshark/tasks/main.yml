@@ -1,6 +1,0 @@
----
-- name: Install Wireshark
-  homebrew_cask:
-    name: wireshark-app
-    state: latest
-    greedy: yes

@@ -1,5 +1,0 @@
----
-- name: Install Crisp
-  homebrew_cask:
-    name: crisp
-    state: latest

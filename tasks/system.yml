@@ -1,0 +1,51 @@
+---
+# Touch ID for sudo through /etc/pam.d/sudo_local, which macOS keeps across
+# updates (macOS 14 and later). The password still works when Touch ID can't.
+- name: Check for Apple's sudo_local template
+  ansible.builtin.stat:
+    path: /etc/pam.d/sudo_local.template
+  register: sudo_local_template
+
+- name: Read the system sudo PAM configuration
+  ansible.builtin.slurp:
+    src: /etc/pam.d/sudo
+  register: sudo_pam_configuration
+
+- name: Require macOS support for persistent Touch ID sudo
+  ansible.builtin.assert:
+    that:
+      - sudo_local_template.stat.exists
+      - (sudo_pam_configuration.content | b64decode) is search('(?m)^auth\s+include\s+sudo_local\s*$')
+    fail_msg: Touch ID sudo needs macOS 14 or later with sudo_local support.
+    quiet: true
+
+- name: Create sudo_local from Apple's template
+  ansible.builtin.copy:
+    src: /etc/pam.d/sudo_local.template
+    dest: /etc/pam.d/sudo_local
+    remote_src: true
+    force: false
+    owner: root
+    group: wheel
+    mode: "0644"
+  become: true
+
+- name: Enable Touch ID for sudo
+  ansible.builtin.lineinfile:
+    path: /etc/pam.d/sudo_local
+    regexp: '^#?\s*auth\s+sufficient\s+pam_tid\.so\s*$'
+    line: "auth       sufficient     pam_tid.so"
+    insertbefore: BOF
+    owner: root
+    group: wheel
+    mode: "0644"
+  become: true
+
+# A new Apple silicon Mac has no /usr/local/bin. touch-id-secret installs there.
+- name: Create /usr/local/bin
+  ansible.builtin.file:
+    path: /usr/local/bin
+    state: directory
+    owner: "{{ ansible_facts.user_id }}"
+    mode: "0755"
+  become: true

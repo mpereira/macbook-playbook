@@ -1,5 +1,0 @@
----
-- name: Install imagemagick
-  homebrew:
-    name: imagemagick
-    state: latest

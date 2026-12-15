@@ -1,0 +1,33 @@
+#!/usr/bin/python3 -I
+# declare-file-types [--check] APP EXTENSION...
+# Tell macOS, through APP's Info.plist, that files with each EXTENSION are
+# source code. Prints "changed" if it changed the file, or would with --check.
+import os
+import plistlib
+import sys
+
+args = sys.argv[1:]
+check = args[:1] == ['--check']
+app, *extensions = args[check:]
+path = os.path.join(app, 'Contents/Info.plist')
+with open(path, 'rb') as f:
+    info = plistlib.load(f)
+
+# Imported, not exported: if an app that owns the type is installed, its
+# declaration wins.
+PREFIX = 'org.mpereira.file-type.'
+others = [t for t in info.get('UTImportedTypeDeclarations', []) if not t['UTTypeIdentifier'].startswith(PREFIX)]
+wanted = others + [{
+    'UTTypeIdentifier': PREFIX + extension,
+    'UTTypeDescription': extension + ' file',
+    'UTTypeConformsTo': ['public.source-code'],
+    'UTTypeTagSpecification': {'public.filename-extension': [extension]},
+} for extension in extensions]
+if info.get('UTImportedTypeDeclarations', []) == wanted:
+    sys.exit()
+
+print('changed')
+if not check:
+    info['UTImportedTypeDeclarations'] = wanted
+    with open(path, 'wb') as f:
+        plistlib.dump(info, f)

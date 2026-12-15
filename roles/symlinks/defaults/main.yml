@@ -1,6 +1,0 @@
----
-# Symbolic links to create, each {path, target}. The role creates the folder
-# that holds each path. A target may be on a volume that is not mounted yet:
-# the link works once the volume is. An empty folder at a path is replaced, and
-# a folder with files in it stops the role.
-symlinks: []

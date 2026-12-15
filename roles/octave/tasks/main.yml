@@ -1,5 +1,0 @@
----
-- name: Install Octave
-  homebrew:
-    name: octave
-    state: latest

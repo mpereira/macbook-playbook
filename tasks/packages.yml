@@ -1,0 +1,79 @@
+---
+# brew bundle installs and upgrades by default. --no-upgrade installs only what
+# is missing, so a run never replaces an app that is in use; upgrade with
+# `brew upgrade` when you choose to. In check mode the first task reports
+# missing packages as a change.
+- name: Read which third-party formulae and casks Homebrew trusts
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/bin/brew", trust, --json, v1]
+  register: homebrew_trust
+  changed_when: false
+  check_mode: false
+
+- name: Trust the third-party formulae the Brewfile uses
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/bin/brew", trust, --formula, "{{ item }}"]
+  loop: "{{ homebrew_trusted_formulae | difference((homebrew_trust.stdout | from_json).formulae) }}"
+  changed_when: true
+
+- name: Trust the third-party casks the Brewfile uses
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/bin/brew", trust, --cask, "{{ item }}"]
+  loop: "{{ homebrew_trusted_casks | difference((homebrew_trust.stdout | from_json).casks) }}"
+  changed_when: true
+
+- name: Check the Brewfile
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/bin/brew", bundle, check, --no-upgrade, --file, "{{ playbook_dir }}/Brewfile"]
+  register: brew_bundle_check
+  changed_when: ansible_check_mode and brew_bundle_check.rc != 0
+  failed_when: false
+  check_mode: false
+
+- name: Install what the Brewfile lists and this Mac lacks
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/bin/brew", bundle, install, --no-upgrade, --file, "{{ playbook_dir }}/Brewfile"]
+  when: brew_bundle_check.rc != 0
+  changed_when: true
+
+# Homebrew's rustup is keg-only and installs no toolchain. rust-analyzer comes
+# from the toolchain, so it always matches it; rust-src is where it reads the
+# standard library.
+- name: Install the stable Rust toolchain
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/opt/rustup/bin/rustup", toolchain, install, stable, --profile, default, --component, rust-src, --component, rust-analyzer]
+    creates: "{{ home_directory }}/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rust-analyzer"
+
+- name: Make stable the default Rust toolchain
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/opt/rustup/bin/rustup", default]
+  register: rustup_default
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Set stable as the default Rust toolchain
+  ansible.builtin.command:
+    argv: ["{{ homebrew_prefix }}/opt/rustup/bin/rustup", default, stable]
+  when: rustup_default.rc != 0 or not rustup_default.stdout.startswith('stable-')
+  changed_when: true
+
+# touch-id-secret keeps secrets (the vault password) in an auto-locking keychain
+# that Touch ID unlocks. It needs age and age-plugin-se from the Brewfile.
+- name: Require a positive touch-id-secret idle timeout
+  ansible.builtin.assert:
+    that: touch_id_secret_idle_timeout_seconds | int > 0
+    fail_msg: touch_id_secret_idle_timeout_seconds must be a positive number of seconds.
+    quiet: true
+
+- name: Install touch-id-secret
+  ansible.builtin.template:
+    src: touch-id-secret.j2
+    dest: /usr/local/bin/touch-id-secret
+    mode: "0755"
+
+- name: Install touch-id-secret's lock-state helper
+  ansible.builtin.copy:
+    src: touch-id-secret-lock-state
+    dest: /usr/local/bin/touch-id-secret-lock-state
+    mode: "0755"

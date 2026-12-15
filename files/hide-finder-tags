@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+# hide-finder-tags [--check]
+# Hide every tag in Finder's sidebar and print the ones that were showing. With
+# --check, only print them. Exit 1 if a tag still shows afterwards. The tags
+# themselves, and the files that have them, don't change.
+#
+# The sidebar's tags are macOS's "ProjectsItems" list, which only this
+# deprecated API can change. defaults can't reach it.
+import ctypes, sys, time
+
+if sys.argv[1:] not in ([], ["--check"]):
+    sys.exit("usage: hide-finder-tags [--check]")
+
+P = ctypes.c_void_p
+cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+ls = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+
+
+def declare(lib, name, result, *arguments):
+    function = getattr(lib, name)
+    function.restype, function.argtypes = result, arguments
+    return function
+
+
+string = declare(cf, "CFStringCreateWithCString", P, P, ctypes.c_char_p, ctypes.c_uint32)
+to_c = declare(cf, "CFStringGetCString", ctypes.c_bool, P, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32)
+count = declare(cf, "CFArrayGetCount", ctypes.c_long, P)
+value_at = declare(cf, "CFArrayGetValueAtIndex", P, P, ctypes.c_long)
+equal = declare(cf, "CFEqual", ctypes.c_bool, P, P)
+open_list = declare(ls, "LSSharedFileListCreate", P, P, P, P)
+snapshot = declare(ls, "LSSharedFileListCopySnapshot", P, P, ctypes.POINTER(ctypes.c_uint32))
+display_name = declare(ls, "LSSharedFileListItemCopyDisplayName", P, P)
+get_property = declare(ls, "LSSharedFileListItemCopyProperty", P, P, P)
+set_property = declare(ls, "LSSharedFileListItemSetProperty", ctypes.c_int32, P, P, P)
+
+UTF8 = 0x08000100
+TRUE = P.in_dll(cf, "kCFBooleanTrue")
+TAGS = string(None, b"com.apple.LSSharedFileList.ProjectsItems", UTF8)
+HIDDEN = string(None, b"com.apple.LSSharedFileList.ItemIsHidden", UTF8)
+
+
+def name_of(item):
+    name, buffer = display_name(item), ctypes.create_string_buffer(1024)
+    if name and to_c(name, buffer, len(buffer), UTF8):
+        return buffer.value.decode()
+    return "(unnamed)"
+
+
+def showing():
+    tags = open_list(None, TAGS, None)
+    if not tags:
+        sys.exit("hide-finder-tags: can't open the sidebar's list of tags")
+    items = snapshot(tags, ctypes.byref(ctypes.c_uint32()))
+    found = [value_at(items, i) for i in range(count(items))] if items else []
+    return [item for item in found if not ((hidden := get_property(item, HIDDEN)) and equal(hidden, TRUE))]
+
+
+tags = showing()
+for tag in tags:
+    print(name_of(tag))
+if sys.argv[1:] or not tags:
+    sys.exit()
+
+for tag in tags:
+    code = set_property(tag, HIDDEN, TRUE)
+    if code != 0:
+        sys.exit(f"hide-finder-tags: hiding {name_of(tag)} returned {code}")
+
+time.sleep(1)
+if left := showing():
+    sys.exit("hide-finder-tags: still showing: " + ", ".join(map(name_of, left)))

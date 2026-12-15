@@ -1,0 +1,123 @@
+---
+# Emacs from its development branch, built by the daviderestivo/emacs-head
+# tap, copied to /Applications/Emacs.app, and made the app that opens text
+# files. The first build takes a long time. Like the Brewfile, this installs
+# Emacs once and doesn't upgrade it: to rebuild from the latest commit, run
+# `brew upgrade --fetch-HEAD {{ emacs_formula }}` (or uninstall it to change
+# emacs_build_options), then run --tags packages,emacs: uninstalling also
+# removes Homebrew's trust in the formula, and packages adds it again.
+
+- name: Add the Emacs tap
+  community.general.homebrew_tap:
+    name: daviderestivo/emacs-head
+  register: emacs_tap
+
+# A dry run can't look up a formula in a tap it only pretended to add.
+- name: Build and install Emacs
+  community.general.homebrew:
+    name: "{{ emacs_formula }}"
+    state: present
+    install_options: "{{ emacs_build_options }}"
+  when: not (ansible_check_mode and emacs_tap is changed)
+
+# Do what the formula's icon options would: put the icon's Assets.car in the
+# app and name it in Info.plist. The options themselves download the icon
+# during the build, which Homebrew's build sandbox blocks. Change the Homebrew
+# app, not the copy in /Applications, so the copy below stays idempotent.
+- name: Set the Emacs.app icon
+  ansible.builtin.shell: |
+    set -eu
+    app={{ homebrew_prefix }}/opt/{{ emacs_formula }}/Emacs.app
+    car={{ homebrew_prefix }}/Library/Taps/daviderestivo/homebrew-emacs-head/icons/macos-26+/{{ emacs_icon }}.car
+    plist="$app/Contents/Info.plist"
+    changed=
+    if ! cmp -s "$car" "$app/Contents/Resources/Assets.car"; then
+      cp "$car" "$app/Contents/Resources/Assets.car"
+      changed=1
+    fi
+    if [ "$(plutil -extract CFBundleIconName raw "$plist" 2>/dev/null || true)" != "{{ emacs_icon }}" ]; then
+      plutil -replace CFBundleIconName -string "{{ emacs_icon }}" "$plist"
+      changed=1
+    fi
+    # Without CFBundleIconName, macOS uses this .icns file instead.
+    if plutil -extract CFBundleIconFile raw "$plist" >/dev/null 2>&1; then
+      plutil -remove CFBundleIconFile "$plist"
+      changed=1
+    fi
+    if [ -n "$changed" ]; then
+      touch "$app"
+      echo changed
+    fi
+  register: emacs_icon_result
+  changed_when: "'changed' in emacs_icon_result.stdout"
+
+# In the Homebrew app too, for the same reason. Homebrew's signature doesn't
+# cover Info.plist, so the app still opens.
+- name: Describe the file types macOS doesn't know
+  ansible.builtin.command:
+    argv: "{{ [playbook_dir ~ '/files/declare-file-types', homebrew_prefix ~ '/opt/' ~ emacs_formula ~ '/Emacs.app']
+              + emacs_declared_extensions }}"
+  register: emacs_declared_types
+  changed_when: "'changed' in emacs_declared_types.stdout"
+
+# Spotlight lists apps only from real bundles, not symlinks, so copy the app.
+# The copy still loads its Lisp files from the Cellar, so copy it again after
+# every rebuild. The --exclude keeps --delete from removing the emacsclient
+# that the next task adds.
+- name: Copy Emacs.app to /Applications
+  ansible.builtin.command: >-
+    {{ homebrew_prefix }}/bin/rsync -a --delete --itemize-changes
+    --exclude /Contents/MacOS/bin/
+    {{ homebrew_prefix }}/opt/{{ emacs_formula }}/Emacs.app/
+    /Applications/Emacs.app/
+  register: emacs_app_copy
+  changed_when: emacs_app_copy.stdout | length > 0
+
+# with-editor (Magit) needs an emacsclient of the running Emacs's major
+# version, and looks for one in Contents/MacOS/bin/.
+- name: Copy emacsclient into Emacs.app
+  ansible.builtin.command: >-
+    {{ homebrew_prefix }}/bin/rsync -a --itemize-changes --mkpath
+    {{ homebrew_prefix }}/opt/{{ emacs_formula }}/bin/emacsclient
+    /Applications/Emacs.app/Contents/MacOS/bin/
+  register: emacs_emacsclient_copy
+  changed_when: emacs_emacsclient_copy.stdout | length > 0
+
+# Other copies of Emacs.app (on backup volumes, say) share the bundle ID.
+# Registering this one makes LaunchServices prefer it.
+- name: Register Emacs.app with LaunchServices
+  ansible.builtin.command:
+    argv:
+      - /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+      - -f
+      - /Applications/Emacs.app
+  changed_when: false
+
+# duti -d prints the app that opens a type, and the last line of duti -x the
+# app that opens an extension. LaunchServices may answer in lowercase.
+- name: Make Emacs open text files
+  ansible.builtin.shell: |
+    set -u -o pipefail
+    want=$(printf '%s' "$BUNDLE_ID" | tr '[:upper:]' '[:lower:]')
+    failed=0
+    for type in {{ emacs_file_types | map('quote') | join(' ') }}; do
+      case "$type" in
+        .*) current=$(duti -x "${type#.}" 2>/dev/null | tail -n 1) ;;
+        *)  current=$(duti -d "$type" 2>/dev/null) ;;
+      esac
+      current=$(printf '%s' "$current" | tr '[:upper:]' '[:lower:]')
+      if [ "$current" != "$want" ]; then
+        if duti -s "$BUNDLE_ID" "$type" all; then
+          echo "changed: $type"
+        else
+          echo "failed: $type" >&2
+          failed=1
+        fi
+      fi
+    done
+    exit "$failed"
+  environment:
+    BUNDLE_ID: org.gnu.Emacs
+    PATH: "{{ homebrew_prefix }}/bin:/usr/bin:/bin"
+  register: emacs_duti_result
+  changed_when: "'changed:' in emacs_duti_result.stdout"

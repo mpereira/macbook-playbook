@@ -1,5 +1,0 @@
----
-dependencies:
-  - cmake
-  - llvm
-  - openssl
