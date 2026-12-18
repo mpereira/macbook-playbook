@@ -155,6 +155,18 @@ mpereira_backup_interval_seconds: 3600
 mpereira_backup_agent_interval_seconds: 900
 
 #############################################################################
+# Agents' SSH login ########################################################
+#############################################################################
+
+# The Secretive key that coding agents log in to servers with. It must have the
+# protection level Notify, so it works without Touch ID.
+agents_ssh_key_name: Agents SSH notify
+
+# The servers, as {alias: ..., hostname: ..., user: ...}. They come from the
+# private vars. While the list is empty, nothing is written.
+agents_ssh_hosts: []
+
+#############################################################################
 # Claude Code ##############################################################
 #############################################################################
 
@@ -226,6 +238,16 @@ claude_sandbox_excluded_commands:
   - git push
   - git push *
   - git ls-remote *
+  # Agents' logins to terra and luna as a user that the servers limit: no
+  # forwarding, no terminal, and sudo only for named checks, restarts, deploys
+  # and rollbacks. The sandbox blocks SSH and Secretive's socket, and opening
+  # the socket to it would let any sandboxed command sign with any key. Both
+  # parts of the pattern stop a ProxyCommand, which would run on this Mac
+  # outside the sandbox: -F reads only ~/.ssh/agents.conf, which sandboxed
+  # commands can't write (tasks/agents_ssh.yml writes it), and after "--"
+  # everything is the remote command, so no option can follow the alias.
+  - ssh -F ~/.ssh/agents.conf terra-agent -- *
+  - ssh -F ~/.ssh/agents.conf luna-agent -- *
   # lefthook runs hooks in a pseudo-terminal, which the sandbox blocks.
   - git commit
   - git commit *
