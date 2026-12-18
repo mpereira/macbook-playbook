@@ -212,8 +212,9 @@
         quiet: true
       vars:
         mpereira_backup_kept_secrets: >-
-          {{ mpereira_backup_old_secrets.results | selectattr('stat.exists')
-             | rejectattr('stat.checksum', 'in', mpereira_backup_secret_files | map(attribute='content') | map('hash', 'sha256'))
+          {{ (mpereira_backup_old_secrets.results | selectattr('stat.exists') | selectattr('stat.checksum', 'undefined') | list
+              + mpereira_backup_old_secrets.results | selectattr('stat.exists') | selectattr('stat.checksum', 'defined')
+              | rejectattr('stat.checksum', 'in', mpereira_backup_secret_files | map(attribute='content') | map('hash', 'sha256')) | list)
              | map(attribute='stat.path') | list }}
 
     - name: Unload the old LaunchAgent
