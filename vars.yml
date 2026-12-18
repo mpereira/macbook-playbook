@@ -49,6 +49,10 @@ hostnames: {}
 # The LaunchAgent that maps Caps Lock to Control at login.
 macos_caps_lock_agent: org.mpereira.caps-lock-to-control
 
+# The settings file of the WhatsApp app.
+macos_whatsapp_preferences: "{{ home_directory }}/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/\
+  Library/Preferences/group.net.whatsapp.WhatsApp.shared.plist"
+
 #############################################################################
 # OpenZFS ##################################################################
 #############################################################################

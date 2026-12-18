@@ -174,6 +174,22 @@
   loop_control:
     label: "{{ item.item.app }}"
 
+# WhatsApp itself turns a typed smiley such as :) into an emoji, not macOS. Turn
+# it off in WhatsApp: macOS refused this playbook's write to the settings file.
+# WhatsApp stores disableAutomaticEmojiReplacement under the key daer.
+- name: Read whether WhatsApp keeps typed smileys
+  ansible.builtin.command:
+    argv: [/usr/bin/defaults, read, "{{ macos_whatsapp_preferences }}", daer]
+  register: whatsapp_keeps_smileys
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Say how to keep typed smileys in WhatsApp
+  ansible.builtin.debug:
+    msg: In WhatsApp, turn off Edit > Substitutions > Replace Text with Emoji to keep typed smileys.
+  when: whatsapp_keeps_smileys.stdout != '1'
+
 # The ChatGPT app, which includes Codex, shares Codex's settings file. It reads
 # this when it starts.
 - name: Create the Codex settings folder
