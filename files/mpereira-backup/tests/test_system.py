@@ -336,6 +336,55 @@ class RepositoryTests(Installed):
         self.assertEqual(running['what'], 'mpereira-backup restic mac')
         self.assertEqual(self.by_hand(['mount', 'm'])[0][-1], f'{home}/m')
 
+    def test_the_paths_of_restic_by_hand(self):
+        os.chdir(self.home)
+        h = os.path.realpath(self.home)
+        for args, want in (
+                (['restore', 'latest', '-tout'], ['restore', 'latest', f'-t{h}/out']),
+                (['restore', 'latest', '-t=out'], ['restore', 'latest', f'-t{h}/out']),
+                (['restore', 'latest', '-vt', 'out'], ['restore', 'latest', '-vt', f'{h}/out']),
+                (['restore', 'latest', '-Hpluto', '--target=/x'], ['restore', 'latest', '-Hpluto', '--target=/x']),
+                (['key', 'passwd', '--new-password-file', 'p'], ['key', 'passwd', '--new-password-file', f'{h}/p']),
+                (['mount', 'm', '--allow-other'], ['mount', f'{h}/m', '--allow-other']),
+                (['mount', '--allow-other', 'm'], ['mount', '--allow-other', f'{h}/m']),
+                (['--no-lock', 'ls', 'latest', 'a/b'], ['--no-lock', 'ls', 'latest', 'a/b']),
+                (['--help'], ['--help'])):
+            self.assertEqual(restic.absolute(args), want)
+        for args in (['restore', 'latest', '--target='], ['restore', 'latest', '--target', ''], ['restore', '-t', ''],
+                     ['restore', 'latest', '--target'], ['mount'], ['mount', ''], ['mount', '--host', 'h', '--allow-other'],
+                     ['--limit-download', '5', 'restore'], ['backup', 'x'], ['snapshots', '-r', '/x'], ['snapshots', '-p/x'],
+                     ['snapshots', '--cache-dir=x'], ['copy', '--from-repo', 'x']):
+            with self.assertRaises(Fail, msg=args):
+                restic.absolute(args)
+
+    @unittest.skipUnless(MAC, 'macOS access-control entries')
+    def test_the_command_checks_the_package_before_it_runs_it(self):
+        with open(os.path.join(PACKAGE, '../../templates/mpereira-backup.j2')) as f:
+            text = f.read()
+        text = text.replace('{{ mpereira_backup_root | to_json }}', json.dumps(self.root)).replace(
+            'OWNER, TOP = 0, "/"', f'OWNER, TOP = {os.getuid()}, {self.tmp!r}').replace('os.geteuid() == 0', 'True')
+        self.script('bin/entry', text)
+        module = os.path.join(self.root, 'lib/mpereira_backup/__init__.py')
+        ran = os.path.join(self.tmp, 'ran')
+        with open(module, 'a') as f:
+            f.write(f'\nopen({ran!r}, "w").close()\n')
+
+        def start() -> str:
+            p = subprocess.run([os.path.join(self.root, 'bin/entry'), '--help'], text=True, capture_output=True)
+            return p.stderr
+
+        for p in (module, os.path.join(self.root, 'lib')):
+            subprocess.run(['/bin/chmod', '+a', 'everyone allow write', p], check=True)
+            self.assertIn('access-control entry', start())
+            subprocess.run(['/bin/chmod', '-N', p], check=True)
+            mode = stat.S_IMODE(os.stat(p).st_mode)
+            os.chmod(p, mode | 0o020)
+            self.assertIn("not root's alone", start())
+            os.chmod(p, mode)
+        self.assertFalse(os.path.exists(ran))
+        self.assertEqual(start(), '')
+        self.assertTrue(os.path.exists(ran))
+
     def test_only_reads_go_beside_a_backup(self):
         self.assertFalse(self.by_hand(['--no-lock', 'snapshots'])[-1])
         for args in (['restore', '--no-lock', 'latest'], ['--no-lock', 'restore', 'latest'], ['prune', '--no-lock']):
@@ -598,6 +647,9 @@ class SidesTests(Installed):
 
     def test_a_pause_stops_both_sides(self):
         self.assertEqual(self.command('pause', 'new', 'disk').returncode, 0)
+        p = self.command('run', 'copy-media', '--force')
+        self.assertEqual(p.returncode, 75)
+        self.assertRegex(p.stdout, '^copy-media: skipped: the backups are paused')
         for side in ('system', 'user'):
             self.assertIn('new disk', jobs.paused(self.side(side)))
         os.makedirs(os.path.join(self.home, 'Pictures'))

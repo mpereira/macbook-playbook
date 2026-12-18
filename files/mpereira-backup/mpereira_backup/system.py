@@ -436,6 +436,14 @@ def submit(cfg, names: list, force: bool, start=None, sleep=time.sleep, say=prin
         raise
 
 
+def tell(outcomes: dict, names: list, say) -> int:
+    """Says what a run by hand did. Returns 75 if a job of NAMES was skipped."""
+    for job, (result, text) in outcomes.items():
+        if names or result != 'not due':
+            say(f'{job}: {result}: {text}')
+    return 75 if any(outcomes[j][0] == 'skipped' for j in names) else 0
+
+
 def scheduled(cfg) -> int:
     """What the launcher starts: the jobs that are due. A start that finds requests runs only those: the next start, an
     hour later at most, does what is due. Requests that come during the run are served at its end."""
@@ -470,9 +478,8 @@ def scheduled(cfg) -> int:
                 names = r.get('jobs') or []
                 done = {}
                 rc = jobs.run(cfg, names, bool(r.get('force')), wait=True, outcomes=done)
-                lines = [f'{j}: {result}: {text}' for j, (result, text) in done.items() if names or result != 'not due']
-                if rc == 0 and any(done[j][0] == 'skipped' for j in names):
-                    rc = 75
+                lines = []
+                rc = max(rc, tell(done, names, lines.append))
             except Fail as e:
                 rc, lines = e.code, [str(e)]
             write_json(base + '.result', {'rc': rc, 'lines': lines})

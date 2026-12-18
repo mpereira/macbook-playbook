@@ -247,26 +247,55 @@ def snapshots(cfg: Config, repo: Repository) -> list:
     return json.loads(capture(cfg, repo, ['--no-lock', 'snapshots', '--json']) or '[]')
 
 
-PATH_OPTIONS = ('--target', '-t', '--files-from', '--files-from-verbatim', '--files-from-raw', '--exclude-file',
-                '--iexclude-file', '--include-file', '--iinclude-file')
+# The options of restic that take a file or a folder of this Mac, and those whose value comes from the settings.
+PATH_OPTIONS = ('--target', '--files-from', '--files-from-verbatim', '--files-from-raw', '--exclude-file',
+                '--iexclude-file', '--include-file', '--iinclude-file', '--new-password-file', '--from-password-file',
+                '--from-repository-file', '--cacert', '--tls-client-cert')
+OUR_OPTIONS = re.compile(r'--(repo|repository-file|password-file|password-command|cache-dir)(=|$)|-[rp]')
+TARGET = re.compile(r'(-[vqhlcnmxd]*t)=?(.*)', re.S)        # -t FOLDER, -tFOLDER, -vt FOLDER
+BEFORE_COMMAND = ('--no-lock', '--json', '-v', '--verbose', '-q', '--quiet')
 
 
 def absolute(args: list) -> list:
-    """restic's ARGS with the paths of this Mac made absolute: the options that take one, and the folder of a mount."""
-    command = next((a for a in args if not a.startswith('-')), '')
-    if command == 'backup':
-        raise Fail('back up with: mpereira-backup backup', 64)
-    out, after = [], ''
-    for i, a in enumerate(args):
+    """restic's ARGS with the paths of this Mac made absolute, because restic starts in the repository's folder. Refuses
+    what it cannot read for sure: a path that stays relative would be taken as one inside the repository."""
+    def path(p: str) -> str:
+        if not p:
+            raise Fail('an empty path', 64)
+        return os.path.abspath(p)
+
+    n = next((i for i, a in enumerate(args) if a not in BEFORE_COMMAND), len(args))
+    name = args[n] if n < len(args) else ''
+    if name.startswith('-') and name not in ('-h', '--help', '--version'):
+        raise Fail(f'give the restic command first, then {name}', 64)
+    if name in ('backup', 'generate', 'self-update', 'copy'):
+        raise Fail('back up with: mpereira-backup backup' if name == 'backup' else f'restic {name} is not for here', 64)
+    out, rest = args[:n + 1], args[n + 1:]
+    while rest:
+        a = rest.pop(0)
         option, eq, value = a.partition('=')
-        if after in PATH_OPTIONS:
-            a = os.path.abspath(a)
-        elif eq and option in PATH_OPTIONS:
-            a = f'{option}={os.path.abspath(value)}'
-        elif command == 'mount' and i == len(args) - 1 and a != command and not a.startswith('-'):
-            a = os.path.abspath(a)
-        after = '' if after in PATH_OPTIONS else a
-        out.append(a)
+        short = TARGET.fullmatch(a) if not a.startswith('--') else None
+        if a == '--':
+            out += [a] + rest
+            break
+        if OUR_OPTIONS.match(a):
+            raise Fail(f'{a}: that comes from the settings', 64)
+        if short and short.group(2):
+            out.append(short.group(1) + path(short.group(2)))
+        elif option in PATH_OPTIONS and eq:
+            out.append(f'{option}={path(value)}')
+        elif short or option in PATH_OPTIONS:
+            if not rest:
+                raise Fail(f'{a} needs a path', 64)
+            out += [a, path(rest.pop(0))]
+        else:
+            out.append(a)
+    if name == 'mount' and not {'-h', '--help'} & set(out):
+        # the folder comes last, or right after "mount"; elsewhere it looks like the value of an option
+        at = len(out) - 1 if len(out) > n + 1 and not out[-1].startswith('-') else n + 1
+        if at >= len(out) or out[at].startswith('-'):
+            raise Fail('give the folder to mount on as the last argument', 64)
+        out[at] = path(out[at])
     return out
 
 

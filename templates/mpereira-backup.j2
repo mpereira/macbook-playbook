@@ -1,20 +1,36 @@
 #!/usr/bin/python3 -I
 # Change it in templates/mpereira-backup.j2 in macbook-playbook, not in place.
 import os
+import re
 import stat
+import subprocess
 import sys
 
 ROOT = {{ mpereira_backup_root | to_json }}
-PACKAGE = ROOT + "/lib/mpereira_backup"
-OWNER = 0
+OWNER, TOP = 0, "/"
 
-# Before root runs a line of the package: no one else may change it. system.check_trust then checks the rest.
+
+def check(package):
+    """Before root runs a line of the package: no one else may change it. system.check_trust then checks the rest."""
+    paths, above = [], package
+    while above != TOP:
+        above = os.path.dirname(above)
+        paths.append(above)
+    for folder, folders, names in os.walk(package):
+        paths += [folder] + [os.path.join(folder, n) for n in folders + names]
+    for path in paths:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or st.st_uid != OWNER or st.st_mode & 0o022:
+            sys.exit(f"mpereira-backup: {path} is not root's alone; run the playbook's backup tag again")
+    # The access-control entries: " 0: user:NAME allow write"
+    out = subprocess.run(["/bin/ls", "-lde", "--"] + paths, env={}, stdout=subprocess.PIPE, text=True, check=True).stdout
+    if re.search(r"^ \d+: .* allow ", out, re.M):
+        sys.exit(f"mpereira-backup: an access-control entry lets others into {package}; "
+                 "run the playbook's backup tag again")
+
+
 if os.geteuid() == 0:
-    for folder, folders, names in os.walk(PACKAGE):
-        for path in [folder] + [os.path.join(folder, n) for n in folders + names]:
-            st = os.lstat(path)
-            if stat.S_ISLNK(st.st_mode) or st.st_uid != OWNER or st.st_mode & 0o022:
-                sys.exit(f"mpereira-backup: {path} is not root's alone; run the playbook's backup tag again")
+    check(ROOT + "/lib/mpereira_backup")
 
 sys.path.insert(0, ROOT + "/lib")
 from mpereira_backup.cli import main  # noqa: E402

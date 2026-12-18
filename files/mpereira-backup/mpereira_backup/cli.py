@@ -235,7 +235,9 @@ def run_by_hand(cfg: config.Config, names: list, force: bool) -> int:
     if others or not names:
         rc = subprocess.run(system.sudo_argv(cfg.root, ['run'] + others + (['--force'] if force else []))).returncode
     if mine or not names:
-        rc = max(rc, jobs.run(cfg, mine, force, wait=True))
+        done = {}
+        rc = max(rc, jobs.run(cfg, mine, force, wait=True, outcomes=done))
+        rc = max(rc, system.tell(done, mine, print))
     return rc
 
 

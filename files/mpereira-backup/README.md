@@ -798,7 +798,7 @@ not there.
 ## Restore
 
 The repository's settings come with each `mpereira-backup restic REPO` command, so the commands are restic's own. They run
-as root, and restic gives each restored file back to its owner. The folder that you restore into belongs to root if
+as root, and restic gives each restored file back to its owner. Give the restic command first, then its options. The folder that you restore into belongs to root if
 restic makes it, so make it first.
 
 A file or a folder, to a new folder (never over the original):

@@ -191,6 +191,31 @@
 - name: Remove the user's old install
   when: mpereira_backup_config | length > 0
   block:
+    # A file with another content is not this tool's, or holds a password that the vault does not have. So look before
+    # anything stops or goes.
+    - name: Read the old secret files
+      ansible.builtin.stat:
+        path: "{{ home_directory }}/.config/{{ item.1 }}/{{ item.0.path | basename }}"
+        checksum_algorithm: sha256
+      loop: "{{ mpereira_backup_secret_files | product(['restic', 'mpereira-backup']) | list }}"
+      loop_control:
+        label: "{{ item.1 }}/{{ item.0.path | basename }}"
+      register: mpereira_backup_old_secrets
+      no_log: true
+
+    - name: Stop if an old secret file has another content
+      ansible.builtin.assert:
+        that: mpereira_backup_kept_secrets | length == 0
+        fail_msg: >-
+          {{ mpereira_backup_kept_secrets | join(', ') }}: not the content that the vault has. Every program of yours can read
+          it. Look at it, move it away, and run this again. Until then the backups go on as before.
+        quiet: true
+      vars:
+        mpereira_backup_kept_secrets: >-
+          {{ mpereira_backup_old_secrets.results | selectattr('stat.exists')
+             | rejectattr('stat.checksum', 'in', mpereira_backup_secret_files | map(attribute='content') | map('hash', 'sha256'))
+             | map(attribute='stat.path') | list }}
+
     - name: Unload the old LaunchAgent
       ansible.builtin.command:
         argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts.user_uid }}/org.mpereira.backup"]
@@ -220,39 +245,11 @@
         - "{{ home_directory }}/.local/share/mpereira-backup"
         - "{{ home_directory }}/.config/mpereira-backup/config.json"
 
-    # A file with another content is not this tool's, or holds a password that the vault does not have.
-    - name: Read the old secret files
-      ansible.builtin.stat:
-        path: "{{ home_directory }}/.config/restic/{{ item.path | basename }}"
-        checksum_algorithm: sha256
-      loop: "{{ mpereira_backup_secret_files }}"
-      loop_control:
-        label: "{{ item.path | basename }}"
-      register: mpereira_backup_old_secrets
-      no_log: true
-
     - name: Remove the old secret files
       ansible.builtin.file:
-        path: "{{ item.stat.path }}"
+        path: "{{ item }}"
         state: absent
-      loop: "{{ mpereira_backup_old_secrets.results | selectattr('stat.exists') }}"
-      loop_control:
-        label: "{{ item.stat.path }}"
-      when: item.stat.checksum == item.item.content | hash('sha256')
-      no_log: true
-
-    - name: Stop if an old secret file has another content
-      ansible.builtin.assert:
-        that: mpereira_backup_kept_secrets | length == 0
-        fail_msg: >-
-          {{ mpereira_backup_kept_secrets | join(', ') }}: not the content that the vault has. Every program of yours can read
-          it. Look at it, remove it, and run this again.
-        quiet: true
-      vars:
-        mpereira_backup_kept_secrets: >-
-          {{ mpereira_backup_old_secrets.results | selectattr('stat.exists')
-             | rejectattr('stat.checksum', 'in', mpereira_backup_secret_files | map(attribute='content') | map('hash', 'sha256'))
-             | map(attribute='stat.path') | list }}
+      loop: "{{ mpereira_backup_old_secrets.results | selectattr('stat.exists') | map(attribute='stat.path') | list }}"
 
     - name: Look for a pause from before
       ansible.builtin.stat:
