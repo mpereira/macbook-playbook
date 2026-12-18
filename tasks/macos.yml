@@ -174,11 +174,9 @@
   loop_control:
     label: "{{ item.item.app }}"
 
-# WhatsApp itself turns a typed smiley such as :) into an emoji, not macOS. This
-# is its Edit > Substitutions > Replace Text with Emoji: daer is the key it
-# stores disableAutomaticEmojiReplacement under. The file exists once WhatsApp
-# has run. Another app's container is protected, so macOS may ask whether
-# Terminal can access data from other apps.
+# WhatsApp itself turns a typed smiley such as :) into an emoji, not macOS. Turn
+# it off in WhatsApp: macOS refused this playbook's write to the settings file.
+# WhatsApp stores disableAutomaticEmojiReplacement under the key daer.
 - name: Read whether WhatsApp keeps typed smileys
   ansible.builtin.command:
     argv: [/usr/bin/defaults, read, "{{ macos_whatsapp_preferences }}", daer]
@@ -187,44 +185,10 @@
   failed_when: false
   check_mode: false
 
-- name: See whether WhatsApp is running
-  ansible.builtin.command:
-    argv: [/usr/bin/pgrep, -x, WhatsApp]
-  register: whatsapp_process
-  changed_when: false
-  failed_when: whatsapp_process.rc > 1
-  check_mode: false
-
-- name: Keep typed smileys in WhatsApp
-  community.general.osx_defaults:
-    domain: "{{ macos_whatsapp_preferences }}"
-    key: daer
-    type: bool
-    value: true
-  when:
-    - macos_whatsapp_preferences is file
-    - whatsapp_process.rc == 1
-  register: whatsapp_smileys
-
-# defaults write can exit 0 without writing to a protected file.
-- name: Check that WhatsApp's settings file changed  # noqa: no-handler
-  ansible.builtin.command:
-    argv: [/usr/bin/defaults, read, "{{ macos_whatsapp_preferences }}", daer]
-  register: whatsapp_smileys_written
-  changed_when: false
-  failed_when: whatsapp_smileys_written.stdout != '1'
-  when:
-    - whatsapp_smileys is changed
-    - not ansible_check_mode
-
-- name: Say when to keep typed smileys in WhatsApp
+- name: Say how to keep typed smileys in WhatsApp
   ansible.builtin.debug:
-    msg: >-
-      Quit WhatsApp (on a new Mac, open it once first) and run the macos tag again from Terminal.app to keep typed
-      smileys.
-  when:
-    - whatsapp_keeps_smileys.stdout != '1'
-    - whatsapp_process.rc == 0 or macos_whatsapp_preferences is not file
+    msg: In WhatsApp, turn off Edit > Substitutions > Replace Text with Emoji to keep typed smileys.
+  when: whatsapp_keeps_smileys.stdout != '1'
 
 # The ChatGPT app, which includes Codex, shares Codex's settings file. It reads
 # this when it starts.
