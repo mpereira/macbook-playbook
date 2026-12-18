@@ -642,8 +642,8 @@ class LockAndStatusTests(Base):
         out = jobs.status(cfg)
         step_end = (t + datetime.timedelta(minutes=30)).strftime('%H:%M')
         job_end = (t + datetime.timedelta(minutes=80)).strftime('%H:%M')   # 50 left of mac (by last week), 30 of other
-        self.assertIn(f'this step ends ~{step_end} (in 30 min)', out)
-        self.assertIn(f'; ends ~{job_end} (in 1 h 20 min)', out)
+        self.assertRegex(out, rf'this step ends (tomorrow )?~{step_end} \(in 30 min\)')
+        self.assertRegex(out, rf'; ends (tomorrow )?~{job_end} \(in 1 h 20 min\)')
 
     def test_a_backup_uses_restics_eta_and_its_usual_time(self):
         cfg = self.cfg()
@@ -663,8 +663,9 @@ class LockAndStatusTests(Base):
         util.write_json(util.running_path(cfg.state_dir), {'job': 'mac', 'pid': os.getpid(), 'started': at(-2),
                                                            'step': '', 'log': ''})
         out = jobs.status(cfg)
-        self.assertIn(f'this step ends ~{(t + datetime.timedelta(minutes=5)).strftime("%H:%M")} (in 5 min)', out)
-        self.assertIn(f'; ends ~{(t + datetime.timedelta(minutes=18)).strftime("%H:%M")} (in 18 min)', out)
+        step_end, job_end = ((t + datetime.timedelta(minutes=m)).strftime('%H:%M') for m in (5, 18))
+        self.assertRegex(out, rf'this step ends (tomorrow )?~{step_end} \(in 5 min\)')
+        self.assertRegex(out, rf'; ends (tomorrow )?~{job_end} \(in 18 min\)')
 
     def test_status_names_a_scheduled_run_without_a_running_file(self):
         cfg = self.cfg()

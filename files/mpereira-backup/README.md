@@ -50,8 +50,8 @@ Three copies of each file that matters, on two kinds of storage, one of them awa
 
 ## Install
 
-`tasks/backup.yml` in the playbook installs the command, the launcher, the settings, and the launchd agent. Its settings
-come from the private vars:
+`tasks/backup.yml` in the playbook installs the tool, restic, the settings, the passwords, and the two launchd jobs. The
+settings and the passwords come from the private vars:
 
 ```bash
 make provision ARGS='--tags backup'
@@ -59,37 +59,48 @@ make provision ARGS='--tags backup'
 
 | Variable | Default | What it is |
 |---|---|---|
-| `mpereira_backup_config` | `{}` | the settings, as YAML; written to the settings file as JSON. Empty: the playbook installs the command only, and no agent |
-| `mpereira_backup_secret_files` | `[]` | files written with mode 0600 and never logged: a list of `{path, content}`, such as the password files and the B2 keys |
-| `mpereira_backup_config_file` | `~/.config/mpereira-backup/config.json` | the settings file |
-| `mpereira_backup_state_dir` | `~/.local/state/mpereira-backup` | where the folders for the settings and the logs are made (set `state_dir` in the settings to the same) |
-| `mpereira_backup_lib_dir` | `/usr/local/lib/mpereira-backup` | the Python package, the files that come with it (`share/`), and the launcher's source |
-| `mpereira_backup_bin` | `/usr/local/bin/mpereira-backup` | the command |
-| `mpereira_backup_launcher` | `/usr/local/bin/mpereira-backup-launch` | the launcher that launchd starts, which holds Full Disk Access |
-| `mpereira_backup_launch_agent` | `true` | install and load the launchd agent |
-| `mpereira_backup_label` | `org.mpereira.backup` | the agent's label, and the launcher's code-signing identifier |
-| `mpereira_backup_interval_seconds` | `3600` | how often launchd starts `mpereira-backup run` |
+| `mpereira_backup_config` | `{}` | the settings, as YAML; written to `ROOT/config.json`. Empty: the playbook installs the tool only, and nothing starts it |
+| `mpereira_backup_secret_files` | `[]` | the password files and the B2 keys: a list of `{path, content}`, each in `ROOT/secrets`. Never logged |
+| `mpereira_backup_root` | `/Library/Application Support/mpereira-backup` | the folder of the tool, `ROOT` in this README |
+| `mpereira_backup_link` | `/usr/local/bin/mpereira-backup` | the command in the `PATH`, a link into `ROOT` |
+| `mpereira_backup_restic_version`, `mpereira_backup_restic_sha256` | see `vars.yml` | the official restic release to install, and the checksum of its `darwin_arm64.bz2` |
+| `mpereira_backup_interval_seconds` | `3600` | how often launchd starts the backups |
+| `mpereira_backup_agent_interval_seconds` | `900` | how often launchd starts the user's side |
 
-The playbook checks that the settings load (`mpereira-backup status`) and loads the agent again when its plist or the
-launcher changes.
+Everything in `ROOT` belongs to root. Nothing there is for changing by hand: change it in the playbook and run this again.
 
-What the command needs: `restic` and `b3sum` (`brew install restic b3sum`), and for notifications
-`terminal-notifier` (`brew install terminal-notifier`; in System Settings › Notifications, set it to Alerts so that a
-notice stays until you close it). The paths are settings.
+### Two sides
+
+The tool runs as two sides that share the settings:
+
+| | The system side | The user's side |
+|---|---|---|
+| Runs as | root | you |
+| Does | the backups and checks, and all that needs a repository | what handles your own files: `copy-media`, `ingest`, `quarantine`, `dedupe`, `excludes`, `status`, the notifications |
+| launchd starts it as | the LaunchDaemon `org.mpereira.backup` | the LaunchAgent `org.mpereira.backup.agent` |
+| Full Disk Access | yes, when launchd starts it | no |
+| `STATE_DIR` | `ROOT/state`, which only root can read | `~/.local/state/mpereira-backup` |
+
+You type the same `mpereira-backup` for both. A command of the system side runs itself again with `sudo`, which asks for
+Touch ID. `status` never asks: the system side keeps a copy of what it needs in `ROOT/public`, without the name of any
+file that it backs up.
+
+What the user's side needs: `brew install b3sum fclones terminal-notifier`. In System Settings › Notifications, allow
+terminal-notifier and set it to Alerts, so that a notice stays until you close it.
 
 A settings example with every kind of repository and job: [`config.example.json`](config.example.json).
 In YAML, for `mpereira_backup_config`:
 
 ```yaml
 mpereira_backup_config:
-  state_dir: ~/.local/state/mpereira-backup
+  home: "{{ home_directory }}"
   trash_requires: [mac]
   drives:
     pool: {mount: /Volumes/pool, kind: zfs, pool: pool}
   repositories:
     mac:
       repository: /Volumes/pool/restic/mac
-      password_file: ~/.config/mpereira-backup/mac.password
+      password_file: "{{ mpereira_backup_root }}/secrets/mac.password"
       drive: pool
       sources:
         - {name: home, kind: home, path: "~", skip: [Library, Downloads], add: [.ssh, .config], remind_after_days: 7}
@@ -100,43 +111,76 @@ mpereira_backup_config:
     mac: {kind: backup, repository: mac, due: {every_hours: 1}}
     health: {kind: health, due: {daily_at: "10:00"}}
 mpereira_backup_secret_files:
-  - {path: ~/.config/mpereira-backup/mac.password, content: "{{ vault_mac_restic_password }}"}
+  - {path: "{{ mpereira_backup_root }}/secrets/mac.password", content: "{{ vault_mac_restic_password }}"}
 ```
 
-A new repository must exist before its first backup: `mpereira-backup restic mac init`.
+A new repository must exist before its first backup: `mpereira-backup restic mac init`. For a repository on a drive, run
+`mpereira-backup adopt mac` first, which makes its folder.
+
+### Repositories on drives
+
+A repository on a drive belongs to root, and nobody else can open its folders. Each restic starts inside the folder that
+the tool has checked, so a program that renames or links folders on the drive cannot lead it elsewhere.
+
+`mpereira-backup adopt REPO` gives root a repository that belongs to someone else, such as one from before this install
+or from another Mac. The playbook runs it for each repository whose drive is mounted. For a drive that was away, run it
+yourself: until then each backup to it fails and names the command.
+
+On macOS an external disk ignores who owns a file unless told otherwise, and the tool then refuses a repository on it.
+`adopt` turns the owners on, for the whole disk. Other files on it, made while it ignored the owners, can then belong to
+nobody (`_unknown`): give a folder back to yourself with `sudo chown -R $(id -u) FOLDER`. A ZFS pool always keeps owners.
 
 ## Full Disk Access
 
 macOS keeps some folders from programs that do not have Full Disk Access: Mail, Messages, Safari, and others in
 `~/Library`, and some files in `~/Desktop` and `~/Documents`. A backup started by launchd reads them only with the access.
 
-macOS gives the access to the program that launchd starts, by its code signature. A script cannot hold it, and a
-Homebrew program loses it at each upgrade. So launchd starts a small launcher
-([`launcher/mpereira-backup-launch.c`](launcher/mpereira-backup-launch.c)), which starts
-`mpereira-backup` and waits for it (it does not `exec`, so it stays the program that macOS checks). Its children,
-restic and b3sum included, then have the access too.
+The access is worth stealing: a program that can make the backups run its own code, or read their results, has the access
+too. So:
 
-The playbook builds the launcher with the path of the command in it, and signs it (ad hoc) with the label as its identifier.
-It builds it again only when its source or the command's path changes, because macOS asks for the access again for each
-new build. After a build, the playbook says so. Then:
+- **One small program holds it**, [`launcher/mpereira-backup-launch.c`](launcher/mpereira-backup-launch.c). It can start one
+  thing only, the scheduled backups. What it starts is fixed when it is built. It takes no arguments, gives nothing of
+  its caller's environment on, and only root can run it. It is signed with the hardened runtime, so that no
+  other code gets into its process.
+- **All that it runs belongs to root**: the tool, restic, the settings, the exclude files, and the passwords. Each start
+  checks that, and stops with exit 78 if anybody else could change one of them, or a folder above it. `/usr/bin/python3`
+  belongs to macOS.
+- **What it reads stays with root.** Only root can open the repositories on drives, the passwords, the state, the logs,
+  and the cache. `ROOT/public` has no names of files.
+
+To give it the access, once after the first install, and again when the playbook says that the launcher is new (only
+when its source changes: a new tool or a new restic needs nothing):
 
 1. Open System Settings › Privacy & Security › Full Disk Access.
 2. If `mpereira-backup-launch` is listed, select it and click −.
-3. Click +, press Command-Shift-G, type `/usr/local/bin/mpereira-backup-launch`, and click Open.
+3. Click +, press Command-Shift-G, type
+   `/Library/Application Support/mpereira-backup/bin/mpereira-backup-launch`, and click Open.
 4. Make sure that its switch is on.
 
-To check: start a run from launchd (`launchctl kickstart gui/$(id -u)/org.mpereira.backup`), then look in
-`~/.local/state/mpereira-backup/logs/run.log`. Each run tries to read the first of `~/Library/Safari`, `~/Library/Mail`
-and `~/Library/Messages` that exists, and the log says "Full Disk Access: yes" or "no" when it changes. While it is
-"no", the daily `health` job notifies you. The list in System Settings does not always show a program that is not an
-app, so the log is the check to trust.
+To check: `mpereira-backup run health`, then `mpereira-backup status`. Each scheduled run tries to read the first of
+`~/Library/Safari`, `~/Library/Mail` and `~/Library/Messages` that exists, and `status` shows a problem while it cannot.
+The daily `health` job notifies you too. The list in System Settings does not always show a program that is not an app,
+so this is the check to trust.
 
-Commands that you type in a terminal run with the terminal's access, not the launcher's.
+A system command that you type, such as `mpereira-backup backup mac`, runs with the terminal's access, not the
+launcher's. `mpereira-backup run mac` asks the launchd job to do it, with the access.
+
+### What this does not stop
+
+- **Root, and the kernel.** A program that becomes root can read everything without this tool. So `tasks/zfs.yml` gives root
+  the OpenZFS programs in `/usr/local/zfs`, which launchd runs as root and which the installer leaves to you.
+- **What you approve with Touch ID.** While the playbook runs, and in the minute that the vault's password stays open after
+  it, a hostile program that already runs as you can read the passwords, or change what gets installed. The same goes
+  for a folder that you restore into by hand.
+- **Passwords copied before this install.** To end the use of a copied B2 key, make a new application key at Backblaze,
+  install it, and delete the old one there. A new restic password does not lock out somebody who has copied both the
+  old password and the repository's key files.
+- **A program that stops the backups**, such as by filling the disk. `status` and the reminders show that they stopped.
 
 ## The settings
 
-One JSON file: `~/.config/mpereira-backup/config.json`, or the file that `--config` or `MPEREIRA_BACKUP_CONFIG`
-names. An unknown setting is an error, so a typo does not go unnoticed. A `"//"` key is a comment, in any object. A
+One JSON file: `ROOT/config.json`. The installed tool takes no other. (From a checkout, the tool runs as one side, as
+you, and takes the file that `--config` or `MPEREIRA_BACKUP_CONFIG` names.) An unknown setting is an error, so a typo does not go unnoticed. A `"//"` key is a comment, in any object. A
 path that starts with `~/` is in `home`.
 
 ### Top level
@@ -148,15 +192,11 @@ path that starts with `~/` is in `home`.
 | `jobs` | `{}` | what the scheduled runs do: [Jobs](#jobs) |
 | `copy_media` | none | the settings of the `copy-media` command and job: [copy_media](#copy_media) |
 | `trash_requires` | `[]` | the repositories that must hold a copy before `ingest --then-trash` moves its original to the Trash |
-| `state_dir` | `~/.local/state/mpereira-backup` | the state, the logs, the lock, and the transfers' journals |
 | `notify` | terminal-notifier | the command for a notification, with `{title}` and `{message}` in its arguments |
 | `pause_files` | `[]` | more files that pause the scheduled runs while they exist (another tool's marker) |
-| `home` | your home folder | the folder that `~/` means, and restic's `HOME` |
-| `restic` | `/opt/homebrew/bin/restic` | |
-| `b3sum` | `/opt/homebrew/bin/b3sum` | |
-| `zpool` | `/usr/local/zfs/bin/zpool` | for `eject` of a ZFS drive |
-| `path` | Homebrew, `/usr/local/bin`, and the system folders | the `PATH` that restic runs with |
-| `lock_file` | `STATE_DIR/lock` | |
+| `home` | (needed) | your home folder: what `~/` means |
+| `b3sum` | `/opt/homebrew/bin/b3sum` | for the user's side |
+| `zpool` | `/usr/local/zfs/bin/zpool` | for `eject` of a ZFS drive; it must belong to root |
 
 ### Drives
 
@@ -170,7 +210,7 @@ path that starts with `~/` is in `home`.
 | Setting | What it is |
 |---|---|
 | `mount` | where it mounts. The drive is there only when this is a mount point: a folder left at that path does not count, and nothing is ever written under the path while the drive is away |
-| `kind` | `zfs` (ejected with `sudo zpool export POOL`) or `disk` (ejected with `diskutil eject`) |
+| `kind` | `zfs` (ejected with `zpool export POOL`) or `disk` (ejected with `diskutil eject`) |
 | `pool` | the ZFS pool's name, for `zfs` |
 | `eject` | another eject command, as a list of arguments |
 
@@ -178,11 +218,10 @@ path that starts with `~/` is in `home`.
 
 | Setting | Default | What it is |
 |---|---|---|
-| `repository` | (needed) | restic's repository: a folder, or `s3:`, `b2:`, `sftp:`, `rest:`, `rclone:` |
+| `repository` | (needed) | restic's repository: the absolute path of a folder, or `s3:`, `b2:`, `sftp:`, `rest:`, `rclone:` |
 | `password_file` | (needed) | the file with the repository's password |
 | `env_file` | none | `KEY=VALUE` lines for restic, such as the B2 or S3 keys. It is read, never run as a script |
 | `drive` | none | the drive the repository is on. While it is away, the repository's jobs are skipped |
-| `cache_dir` | none with `drive`, else restic's | restic's cache. A repository on a drive needs none: restic reads the drive about as fast. A cache on a drive that is away is not used |
 | `min_free_bytes` | `0` | a backup to a folder stops before a snapshot when the folder's drive has less free space |
 | `max_added_bytes` | `0` | a backup that adds more than this to the repository (before compression) passes with a warning and a notification. Most often a new cache or build folder that no exclude covers yet (0: no limit) |
 | `sources` | `[]` | what it backs up: [Sources](#sources) |
@@ -347,19 +386,22 @@ Optional, and needs `quarantine`.
 
 ## The commands
 
-All commands take `--config FILE` before the command. Commands that use a repository wait for the lock, so they never run
+Commands of the [system side](#two-sides) ask for Touch ID: `run` (for its jobs), `backup`, `forget`, `prune`, `check`,
+`restore-test`, `restic`, `pause`, `resume`, `eject`, `adopt`, and the parts of `ingest --then-trash` and `quarantine` that
+look into a repository. Commands that use a repository wait for the lock, so they never run
 at the same time as a scheduled job. `mpereira-backup restic` waits for it too, and restic holds it until it exits:
 a `restore` or a `mount` keeps scheduled jobs and `eject` waiting while it runs. Each writes its log to `STATE_DIR/logs/COMMAND.log`, and to the terminal.
 
 | Command | What it does |
 |---|---|
-| `mpereira-backup run [JOB…] [--force]` | runs the jobs that are due (all, or those named), or all of them with `--force`. What launchd starts |
+| `mpereira-backup run [JOB…] [--force]` | runs the jobs that are due (all, or those named), or all of them with `--force`. Those of the system side run in the launchd job, which has Full Disk Access; the command waits, and ends with their results |
+| `mpereira-backup adopt REPO` | gives a repository on a drive to root: [repositories on drives](#repositories-on-drives) |
 | `mpereira-backup status` | what runs now and how far it is; each backup as "from → to" with its last backup and next run; each check and other job; the problems (restic locks with the command that removes them, failing jobs); the drives: [status](#status) |
 | `mpereira-backup backup REPO [--continue] [--source NAME]… [-- ARGS]` | backs up a repository now. `--continue` skips the snapshots that the last, stopped backup finished. `-- --dry-run` passes arguments to `restic backup` |
 | `mpereira-backup forget REPO [--dry-run]` | removes the snapshots that the retention rules do not keep. The data stays until `prune` |
 | `mpereira-backup prune REPO [-- ARGS]` | deletes the data of forgotten snapshots, for good |
 | `mpereira-backup check REPO [--new-since TIME\|last] [-- ARGS]` | checks that the repository is whole; `-- --read-data-subset 1/12` also reads data. `--new-since` then reads back each file that a repository on a disk gained since TIME (ISO 8601) or since the last read-back that passed (`last`) |
-| `mpereira-backup restore-test REPO PATH [--snapshot ID] [--into FOLDER]` | restores a folder from the newest snapshot that holds it and compares it with the folder on disk: [restore test](#the-restore-test) |
+| `mpereira-backup restore-test REPO PATH [--snapshot ID]` | restores a folder from the newest snapshot that holds it and compares it with the folder on disk: [restore test](#the-restore-test) |
 | `mpereira-backup restic REPO ARGS…` | any restic command, with the repository's settings: `snapshots`, `ls`, `find`, `diff`, `restore`, `mount`, `init` |
 | `mpereira-backup pause REASON…` / `resume` | stops the scheduled runs (except `health`, which reminds you daily) until `resume` |
 | `mpereira-backup eject DRIVE` | waits for a running job, then ejects the drive, and says when you can unplug it |
@@ -401,9 +443,10 @@ Options of `mpereira-backup` come before `--`; what comes after it goes to resti
 
 ## The scheduled runs
 
-launchd starts `mpereira-backup run` every hour, when the Mac starts, and when a drive mounts. Each run:
+launchd starts the system side every hour, when the Mac starts, and when a drive mounts, and the user's side every 15
+minutes and when there is a notification to show. Each run:
 
-1. Goes through the jobs by kind (backups, `copy-media`, checks, `health`), and runs each that is due.
+1. Goes through its side's jobs by kind (backups, `copy-media`, checks, `health`), and runs each that is due.
 2. Takes the lock for each job. If a command or a job holds it, the rest wait for the next run.
 3. Skips a job whose drive is away. A skip is not a failure, and the job is due again at the next run.
 4. Records each result in `STATE_DIR/state.json`, and each source's last backup. While a job runs,
@@ -422,7 +465,8 @@ runs out of disk space, leaves the lock behind. restic then refuses every backup
 restic that still runs stays. Any other lock (a restic that runs, another computer) stays and fails the job: the job
 records who holds it and since when, and `status` shows it with the command that removes it.
 
-**Notifications:**
+**Notifications.** The system side leaves them in `ROOT/public/notifications`, and the user's side shows them, because
+root has no screen to show them on:
 
 - One when a job starts failing (not at each failed run), and one when it passes again.
 - From the daily `health` job, one for each source past its `remind_after_days`, one while the runs are paused, and
@@ -434,7 +478,7 @@ records who holds it and since when, and `status` shows it with the command that
 skipped, and the other sources of its repository are backed up: with the pool away, `offsite` still backs up the Mac's
 folders. Only the sources backed up count as backed up, so the reminders tell you when a drive has been away too long.
 
-**Pause.** `mpereira-backup pause REASON` writes `STATE_DIR/PAUSED`. Any file in `pause_files` pauses too, so another
+**Pause.** `mpereira-backup pause REASON` writes `ROOT/public/PAUSED`, which stops both sides. Any file in `pause_files` pauses too, so another
 tool can pause the backups while it changes a drive. `resume` removes `PAUSED`, and says if a `pause_files` file
 still pauses.
 
@@ -508,6 +552,11 @@ is the last snapshot that this Mac made: see [Several Macs](#several-macs).
 **Continue.** The units that pass are recorded in `STATE_DIR/backups/REPO-progress.json`. A scheduled backup that
 starts less than 24 hours after a backup that stopped before its end skips the units that one finished.
 `mpereira-backup backup REPO --continue` does the same by hand.
+
+**Files that are only in iCloud.** macOS keeps a file's contents only in iCloud when the disk gets full, or on a Mac that
+has not opened it yet. The backup downloads them, or it would not hold them (`MaterializeDatalessFiles` in the
+LaunchDaemon). A first backup on a new Mac can so download all of iCloud Drive. Leave out what is large and kept
+elsewhere with `exclude`.
 
 **Exit 3.** restic exits with 3 when it could not read some files. The backup is kept, but the job counts as failed, so
 you hear about it: see the log for the files. One exception: when every error line restic printed says only that it
@@ -748,13 +797,16 @@ not there.
 
 ## Restore
 
-The repository's settings come with each `mpereira-backup restic REPO` command, so the commands are restic's own.
+The repository's settings come with each `mpereira-backup restic REPO` command, so the commands are restic's own. They run
+as root, and restic gives each restored file back to its owner. Give the restic command first, then its options. The folder that you restore into belongs to root if
+restic makes it, so make it first.
 
 A file or a folder, to a new folder (never over the original):
 
 ```bash
 mpereira-backup restic mac snapshots --path ~/Documents
 mpereira-backup restic mac find 'report*.pdf'
+mkdir ~/Restored
 mpereira-backup restic mac restore latest --path ~/Documents --include ~/Documents/report.pdf --target ~/Restored
 ```
 
@@ -815,25 +867,33 @@ mpereira-backup restic mac restore latest --host HOST --include ~/Documents --ta
 
 Run `mpereira-backup eject DRIVE`, and unplug when it says so. It waits for a running job, so a backup is never cut
 in the middle, and a ZFS pool is exported first (OpenZFS on macOS can hang or panic when a pool disappears while it is
-imported). Ejecting a ZFS pool needs `sudo`, so run it in a terminal.
+imported). It asks for Touch ID.
 
 ## Files and folders
 
+`ROOT` is `/Library/Application Support/mpereira-backup`. `STATE_DIR` is `ROOT/state` for the system side and
+`~/.local/state/mpereira-backup` for the user's side.
+
 | Path | What it is |
 |---|---|
-| `~/.config/mpereira-backup/config.json` | the settings (mode 0600) |
+| `ROOT/bin/` | the command, restic, the launcher that holds Full Disk Access, and the launcher of the user's side |
+| `ROOT/lib/` | the package, the files that come with it, and how the launchers were built |
+| `ROOT/config.json` | the settings |
+| `ROOT/secrets/` | the passwords and keys; only root can read them |
+| `ROOT/cache/` | restic's cache for the repositories that are not on a drive; only root |
+| `ROOT/public/` | what the system side lets everyone read: a copy of its state and of its logs without names of files, what runs now, the notifications, and `PAUSED`, which stops the scheduled runs while it exists |
+| `ROOT/state/requests/` | what `mpereira-backup run` asks the launchd job to do |
 | `STATE_DIR/state.json` | each job's last success, attempt, result, and message; each source's last backup; each repository's last check and prune |
 | `STATE_DIR/logs/run.log` | one line per job per scheduled run |
 | `STATE_DIR/logs/JOB.log`, `COMMAND.log` | each job's and each command's full log, with an ISO 8601 time on each line and progress once a minute; over 10 MB, it is renamed to `.log.1` when a command opens it |
 | `STATE_DIR/logs/launchd.log` | what launchd caught (should be empty) |
-| `STATE_DIR/backups/` | each repository's progress and build outputs list |
-| `STATE_DIR/excludes/` | the last `excludes report` of each repository |
-| `STATE_DIR/dedupe/BATCH/` | the fclones run, `plan.tsv`, `review.tsv`, and `plan.json` of each `dedupe plan` |
-| `STATE_DIR/transfers/` | each `ingest` and `copy-media` run's list and journal; a finished run's folder is kept, named with its start time |
-| `STATE_DIR/PAUSED` | the scheduled runs are paused while it exists |
 | `STATE_DIR/lock` | the lock (`flock`: a crash leaves no stale lock) |
-| `~/Library/LaunchAgents/org.mpereira.backup.plist` | the agent |
-| `/usr/local/bin/mpereira-backup`, `/usr/local/bin/mpereira-backup-launch`, `/usr/local/lib/mpereira-backup/` | the command, the launcher, and the package |
+| `ROOT/state/backups/` | each repository's progress and build outputs list |
+| `~/.local/state/mpereira-backup/excludes/` | the last `excludes report` of each repository |
+| `~/.local/state/mpereira-backup/dedupe/BATCH/` | the fclones run, `plan.tsv`, `review.tsv`, and `plan.json` of each `dedupe plan` |
+| `~/.local/state/mpereira-backup/transfers/` | each `ingest` and `copy-media` run's list and journal; a finished run's folder is kept, named with its start time |
+| `/Library/LaunchDaemons/org.mpereira.backup.plist` | the system side's launchd job |
+| `~/Library/LaunchAgents/org.mpereira.backup.agent.plist` | the user's side's launchd job |
 
 ## Exit codes
 
@@ -846,7 +906,8 @@ imported). Ejecting a ZFS pool needs `sudo`, so run it in a terminal.
 | 66 | a source that is not there |
 | 69 | a drive that is away, a program that cannot run, or a lock file that cannot be opened |
 | 75 | try again later: `ingest --then-trash` waits for a backup; `quarantine purge` waits for the batch's age; `ingest`, `copy-media`, or `restore-test` would leave its drive with less than 10 GB free |
-| 78 | the settings are wrong or missing |
+| 77 | the command is for the other side: with `sudo`, or without it |
+| 78 | the settings are wrong or missing, or something that root must own is open to others |
 | 130 | stopped with Control-C |
 
 Other codes are restic's.
@@ -877,7 +938,10 @@ packages, small files, the names fclones escapes, the review of mixed and left-o
 second run that finds it done, a stop between a move and its line, a changed file, a gone keeper, a hard link, a
 locked file, a file whose first read set its ctime, the
 hashes taken from fclones and when they are not, a plan that moves a keeper, the settings), and the options before
-`--`. The `dedupe` tests that run fclones skip when it is not installed. The fake restic also prints each file's mtime, ctime, and inode in `ls`, and serves `dump` and `restore`.
+`--`. [`tests/test_system.py`](tests/test_system.py) covers the installed tool: each way that another program could change
+what root runs (an owner, a mode, an access-control entry, a link, the settings, the environment), a repository folder
+that is swapped after its check, that no name of a file gets into `ROOT/public`, the requests of `run`, and the lock
+that the two sides share. The `dedupe` tests that run fclones skip when it is not installed. The fake restic also prints each file's mtime, ctime, and inode in `ls`, and serves `dump` and `restore`.
 
 ## Not done yet
 
@@ -886,8 +950,7 @@ hashes taken from fclones and when they are not, a plan that moves a keeper, the
   quarantine whole, and only when each of its files (cover art and logs too, not `.DS_Store` or `._` files) had a
   byte-identical file in a folder that stays. It was a one-time script; it comes back as a command when it is needed
   again.
-- A monthly `zpool scrub` needs root, so a LaunchDaemon, not this agent. Until then, run `sudo zpool scrub POOL` by
-  hand.
+- A monthly `zpool scrub`, as a job of the system side. Until then, run `sudo zpool scrub POOL` by hand.
 
 ## Lessons
 
@@ -1016,7 +1079,11 @@ has no command for this: the repairs were one-time scripts, and the lessons are 
 **macOS**
 
 - Full Disk Access belongs to the program that launchd starts, by code signature: one small signed launcher that does
-  not `exec` holds it for everything it starts. (`mpereira-backup-launch`)
+  not `exec` holds it for everything it starts. So everything it starts must be out of reach of the programs that do
+  not have the access, or they have it too. Until December 2026 the tool, its settings and restic were the user's own
+  files, and any program of the user could use the access. (`mpereira-backup-launch`, `system.check_trust`)
+- A job of launchd gets "resource deadlock avoided" for a file that is only in iCloud, unless its plist sets
+  `MaterializeDatalessFiles`. On a new Mac that was nearly all of iCloud Drive.
 - macOS's `/bin/bash` is 3.2: `set -e` does not stop on a failed `[[ ]]`, and arrays are limited. One reason this tool
   is Python.
 - `/usr/bin/python3` (3.9) does not change with Homebrew upgrades. It reads at most microseconds in `fromisoformat`,

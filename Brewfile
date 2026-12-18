@@ -35,8 +35,7 @@ brew "age-plugin-se"
 brew "gnupg"
 brew "pinentry-mac"
 
-# Backups and files.
-brew "restic"
+# Backups and files. tasks/backup.yml installs restic.
 brew "rsync"
 brew "b3sum"
 brew "fclones"
