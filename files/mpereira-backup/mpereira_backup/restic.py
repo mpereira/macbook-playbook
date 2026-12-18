@@ -9,6 +9,7 @@ import shlex
 import socket
 import subprocess
 
+from . import system
 from .config import Config, Repository
 from .util import Fail, Log, iso, mounted
 
@@ -49,10 +50,16 @@ def drive_ready(cfg: Config, repo: Repository) -> bool:
 
 
 def environment(cfg: Config, repo: Repository) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in RESTIC_VARS}
+    if cfg.side == 'system':
+        # Built from nothing: restic runs as root with the access, and must look for nothing in the user's folders.
+        env = {'HOME': '/var/root', 'LANG': 'en_US.UTF-8', 'TMPDIR': os.path.join(cfg.state_dir, 'tmp'),
+               'RESTIC_PROGRESS_FPS': PROGRESS_FPS}
+        os.makedirs(env['TMPDIR'], exist_ok=True)
+    else:
+        env = {k: v for k, v in os.environ.items() if k not in RESTIC_VARS}
+        env['HOME'] = cfg.home
+        env['RESTIC_PROGRESS_FPS'] = env.get('RESTIC_PROGRESS_FPS', PROGRESS_FPS)
     env['PATH'] = cfg.env_path
-    env['HOME'] = cfg.home
-    env['RESTIC_PROGRESS_FPS'] = env.get('RESTIC_PROGRESS_FPS', PROGRESS_FPS)
     if repo.env_file:
         env.update(read_env_file(repo.env_file))
     env['RESTIC_REPOSITORY'] = repo.repository
@@ -78,10 +85,42 @@ def command(cfg: Config, repo: Repository, args: list) -> list:
     return [cfg.restic] + global_args(cfg, repo) + list(args)
 
 
+def start(cfg: Config, repo: Repository, args: list, nice: int = 0, **popen) -> subprocess.Popen:
+    """Starts restic on REPO. Every restic of this tool starts here, but for those by hand (exec_restic).
+
+    The system side starts it inside the repository's open folder, if it is on a disk (system.open_repo). The user's side
+    cannot read the passwords or the repositories: it asks the system side, through sudo."""
+    check_ready(cfg, repo)
+    if cfg.side == 'user':
+        return subprocess.Popen(system.sudo_argv(cfg.root, ['restic', repo.name, '--'] + args),
+                                stdin=subprocess.DEVNULL, **popen)
+    env, folder = environment(cfg, repo), None
+    if cfg.side == 'system' and repo.repository.startswith('/'):
+        folder = system.open_repo(cfg, repo)
+        env['RESTIC_REPOSITORY'] = 'local:.'
+
+    def prepare() -> None:
+        if folder is not None:
+            os.fchdir(folder)
+        if nice:
+            os.nice(nice)
+
+    try:
+        return subprocess.Popen(command(cfg, repo, args), env=env, stdin=subprocess.DEVNULL,
+                                preexec_fn=prepare if nice or folder is not None else None, **popen)
+    except OSError as e:
+        raise Fail(f'cannot run {cfg.restic}: {e.strerror}', 69, public=True)
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
 def check_ready(cfg: Config, repo: Repository) -> None:
     if not drive_ready(cfg, repo):
         d = cfg.drives[repo.drive]
-        raise Fail(f'{repo.name} is on {d.name}, and {d.mount} is not mounted', 69)
+        raise Fail(f'{repo.name} is on {d.name}, and {d.mount} is not mounted', 69, public=True)
+    if cfg.side == 'user':
+        return
     if not os.path.isfile(repo.password_file):
         raise Fail(f'{repo.name}: the password file {repo.password_file} does not exist', 78)
 
@@ -161,15 +200,8 @@ def _run(cfg: Config, repo: Repository, args: list, log: Log, nice: int, errors:
     """One run of restic. Fills LOCK with what restic says of a lock that refused it: repository, pid, host, user,
     exclusive, created (ISO 8601), and seen."""
     check_ready(cfg, repo)
-    argv = command(cfg, repo, args)
     log('restic', ' '.join(shlex.quote(a) for a in args))
-    pre = (lambda: os.nice(nice)) if nice else None
-    try:
-        p = subprocess.Popen(argv, env=environment(cfg, repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, preexec_fn=pre)
-    except OSError as e:
-        raise Fail(f'cannot run {cfg.restic}: {e.strerror}', 69)
-    with p:
+    with start(cfg, repo, args, nice, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
         assert p.stdout
         for raw in p.stdout:
             line = raw.decode('utf-8', 'replace').rstrip('\n')
@@ -202,24 +234,82 @@ def attribute_error(line: str) -> bool:
 
 def capture(cfg: Config, repo: Repository, args: list) -> str:
     """Runs restic and returns what it prints on stdout. Fails on any exit other than 0."""
-    check_ready(cfg, repo)
-    p = subprocess.run(command(cfg, repo, args), env=environment(cfg, repo), stdin=subprocess.DEVNULL,
-                       capture_output=True)
+    with start(cfg, repo, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        out, errors = p.communicate()
     if p.returncode != 0:
-        err = p.stderr.decode('utf-8', 'replace').strip().splitlines()
+        err = errors.decode('utf-8', 'replace').strip().splitlines()
         raise Fail(f'restic {args[0]} on {repo.name} exited with {p.returncode}: {err[-1] if err else "no message"}',
                    p.returncode)
-    return p.stdout.decode('utf-8', 'replace')
+    return out.decode('utf-8', 'replace')
 
 
 def snapshots(cfg: Config, repo: Repository) -> list:
     return json.loads(capture(cfg, repo, ['--no-lock', 'snapshots', '--json']) or '[]')
 
 
+# The options of restic that take a file or a folder of this Mac, and those that name a repository or how to open it.
+PATH_OPTIONS = ('--target', '--files-from', '--files-from-verbatim', '--files-from-raw', '--exclude-file',
+                '--iexclude-file', '--include-file', '--iinclude-file', '--new-password-file', '--cacert',
+                '--tls-client-cert')
+OUR_OPTIONS = re.compile(r'--(repo|repository-file|password-file|password-command|cache-dir|from-.*)(=|$)|-[rp]', re.S)
+TARGET = re.compile(r'(-[vqhlcnmxd]*t)=?(.*)', re.S)        # -t FOLDER, -tFOLDER, -vt FOLDER
+BEFORE_COMMAND = ('--no-lock', '--json', '-v', '--verbose', '-q', '--quiet')
+
+
+def absolute(args: list) -> list:
+    """restic's ARGS with the paths of this Mac made absolute, because restic starts in the repository's folder. Refuses
+    what it cannot read for sure: a path that stays relative would be taken as one inside the repository."""
+    def path(p: str) -> str:
+        if not p:
+            raise Fail('an empty path', 64)
+        return os.path.abspath(p)
+
+    n = next((i for i, a in enumerate(args) if a not in BEFORE_COMMAND), len(args))
+    name = args[n] if n < len(args) else ''
+    if name.startswith('-') and name not in ('-h', '--help', '--version'):
+        raise Fail(f'give the restic command first, then {name}', 64)
+    if name in ('backup', 'generate', 'self-update', 'copy'):
+        raise Fail('back up with: mpereira-backup backup' if name == 'backup' else f'restic {name} is not for here', 64)
+    out, rest = args[:n + 1], args[n + 1:]
+    while rest:
+        a = rest.pop(0)
+        option, eq, value = a.partition('=')
+        short = TARGET.fullmatch(a) if not a.startswith('--') else None
+        if a == '--':
+            out += [a] + rest
+            break
+        if OUR_OPTIONS.match(a):
+            raise Fail(f'{a}: the repository and its password come from the settings', 64)
+        if short and short.group(2):
+            out.append(short.group(1) + path(short.group(2)))
+        elif option in PATH_OPTIONS and eq:
+            out.append(f'{option}={path(value)}')
+        elif short or option in PATH_OPTIONS:
+            if not rest:
+                raise Fail(f'{a} needs a path', 64)
+            out += [a, path(rest.pop(0))]
+        else:
+            out.append(a)
+    if name == 'mount' and not {'-h', '--help'} & set(out):
+        if len(out) == n + 1 or out[n + 1].startswith('-'):   # later, it looks like the value of an option
+            raise Fail('give the folder right after "mount", then the options', 64)
+        out[n + 1] = path(out[n + 1])
+    return out
+
+
 def exec_restic(cfg: Config, repo: Repository, args: list) -> None:
-    """Replaces this process with restic, for commands by hand: restore, ls, find, mount."""
+    """Replaces this process with restic, for commands by hand: restore, ls, find, mount. On the system side it starts
+    inside the repository's checked folder, as in start(), so the paths in ARGS become absolute first."""
     check_ready(cfg, repo)
     env = environment(cfg, repo)
+    if cfg.side == 'system' and repo.repository.startswith('/'):
+        args = absolute(args)
+        folder = system.open_repo(cfg, repo)
+        os.fchdir(folder)
+        os.close(folder)
+        env['RESTIC_REPOSITORY'] = 'local:.'
+    if cfg.side == 'system':
+        env.update({k: os.environ[k] for k in ('TERM', 'TZ') if k in os.environ})
     if 'RESTIC_PROGRESS_FPS' not in os.environ:
         del env['RESTIC_PROGRESS_FPS']   # in a terminal, restic's own progress display
     argv = command(cfg, repo, args)
