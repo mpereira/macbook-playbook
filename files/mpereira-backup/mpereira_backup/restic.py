@@ -9,6 +9,7 @@ import shlex
 import socket
 import subprocess
 
+from . import system
 from .config import Config, Repository
 from .util import Fail, Log, iso, mounted
 
@@ -49,10 +50,16 @@ def drive_ready(cfg: Config, repo: Repository) -> bool:
 
 
 def environment(cfg: Config, repo: Repository) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in RESTIC_VARS}
+    if cfg.side == 'system':
+        # Built from nothing: restic runs as root with the access, and must look for nothing in the user's folders.
+        env = {'HOME': '/var/root', 'LANG': 'en_US.UTF-8', 'TMPDIR': os.path.join(cfg.state_dir, 'tmp'),
+               'RESTIC_PROGRESS_FPS': PROGRESS_FPS}
+        os.makedirs(env['TMPDIR'], exist_ok=True)
+    else:
+        env = {k: v for k, v in os.environ.items() if k not in RESTIC_VARS}
+        env['HOME'] = cfg.home
+        env['RESTIC_PROGRESS_FPS'] = env.get('RESTIC_PROGRESS_FPS', PROGRESS_FPS)
     env['PATH'] = cfg.env_path
-    env['HOME'] = cfg.home
-    env['RESTIC_PROGRESS_FPS'] = env.get('RESTIC_PROGRESS_FPS', PROGRESS_FPS)
     if repo.env_file:
         env.update(read_env_file(repo.env_file))
     env['RESTIC_REPOSITORY'] = repo.repository
@@ -78,10 +85,42 @@ def command(cfg: Config, repo: Repository, args: list) -> list:
     return [cfg.restic] + global_args(cfg, repo) + list(args)
 
 
+def start(cfg: Config, repo: Repository, args: list, nice: int = 0, **popen) -> subprocess.Popen:
+    """Starts restic on REPO. Every restic of this tool starts here, but for those by hand (exec_restic).
+
+    The system side starts it inside the repository's open folder, if it is on a disk (system.open_repo). The user's side
+    cannot read the passwords or the repositories: it asks the system side, through sudo."""
+    check_ready(cfg, repo)
+    if cfg.side == 'user':
+        return subprocess.Popen(system.sudo_argv(cfg.root, ['restic', repo.name, '--'] + args),
+                                stdin=subprocess.DEVNULL, **popen)
+    env, folder = environment(cfg, repo), None
+    if cfg.side == 'system' and repo.repository.startswith('/'):
+        folder = system.open_repo(cfg, repo)
+        env['RESTIC_REPOSITORY'] = 'local:.'
+
+    def prepare() -> None:
+        if folder is not None:
+            os.fchdir(folder)
+        if nice:
+            os.nice(nice)
+
+    try:
+        return subprocess.Popen(command(cfg, repo, args), env=env, stdin=subprocess.DEVNULL,
+                                preexec_fn=prepare if nice or folder is not None else None, **popen)
+    except OSError as e:
+        raise Fail(f'cannot run {cfg.restic}: {e.strerror}', 69, public=True)
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
 def check_ready(cfg: Config, repo: Repository) -> None:
     if not drive_ready(cfg, repo):
         d = cfg.drives[repo.drive]
-        raise Fail(f'{repo.name} is on {d.name}, and {d.mount} is not mounted', 69)
+        raise Fail(f'{repo.name} is on {d.name}, and {d.mount} is not mounted', 69, public=True)
+    if cfg.side == 'user':
+        return
     if not os.path.isfile(repo.password_file):
         raise Fail(f'{repo.name}: the password file {repo.password_file} does not exist', 78)
 
@@ -161,15 +200,8 @@ def _run(cfg: Config, repo: Repository, args: list, log: Log, nice: int, errors:
     """One run of restic. Fills LOCK with what restic says of a lock that refused it: repository, pid, host, user,
     exclusive, created (ISO 8601), and seen."""
     check_ready(cfg, repo)
-    argv = command(cfg, repo, args)
     log('restic', ' '.join(shlex.quote(a) for a in args))
-    pre = (lambda: os.nice(nice)) if nice else None
-    try:
-        p = subprocess.Popen(argv, env=environment(cfg, repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, preexec_fn=pre)
-    except OSError as e:
-        raise Fail(f'cannot run {cfg.restic}: {e.strerror}', 69)
-    with p:
+    with start(cfg, repo, args, nice, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
         assert p.stdout
         for raw in p.stdout:
             line = raw.decode('utf-8', 'replace').rstrip('\n')
@@ -202,14 +234,13 @@ def attribute_error(line: str) -> bool:
 
 def capture(cfg: Config, repo: Repository, args: list) -> str:
     """Runs restic and returns what it prints on stdout. Fails on any exit other than 0."""
-    check_ready(cfg, repo)
-    p = subprocess.run(command(cfg, repo, args), env=environment(cfg, repo), stdin=subprocess.DEVNULL,
-                       capture_output=True)
+    with start(cfg, repo, args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        out, errors = p.communicate()
     if p.returncode != 0:
-        err = p.stderr.decode('utf-8', 'replace').strip().splitlines()
+        err = errors.decode('utf-8', 'replace').strip().splitlines()
         raise Fail(f'restic {args[0]} on {repo.name} exited with {p.returncode}: {err[-1] if err else "no message"}',
                    p.returncode)
-    return p.stdout.decode('utf-8', 'replace')
+    return out.decode('utf-8', 'replace')
 
 
 def snapshots(cfg: Config, repo: Repository) -> list:
@@ -217,9 +248,14 @@ def snapshots(cfg: Config, repo: Repository) -> list:
 
 
 def exec_restic(cfg: Config, repo: Repository, args: list) -> None:
-    """Replaces this process with restic, for commands by hand: restore, ls, find, mount."""
+    """Replaces this process with restic, for commands by hand: restore, ls, find, mount. It stays in the caller's folder,
+    so that "--target ./out" means what it says."""
     check_ready(cfg, repo)
+    if cfg.side == 'system' and repo.repository.startswith('/'):
+        os.close(system.open_repo(cfg, repo))
     env = environment(cfg, repo)
+    if cfg.side == 'system':
+        env.update({k: os.environ[k] for k in ('TERM', 'TZ') if k in os.environ})
     if 'RESTIC_PROGRESS_FPS' not in os.environ:
         del env['RESTIC_PROGRESS_FPS']   # in a terminal, restic's own progress display
     argv = command(cfg, repo, args)

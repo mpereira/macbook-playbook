@@ -29,7 +29,7 @@ import subprocess
 import unicodedata
 from dataclasses import asdict, dataclass
 
-from . import restic
+from . import restic, system
 from .config import Config, Media, drive_of_path
 from .util import Every, Fail, Log, human_bytes, iso, locked, mounted, need_space, now, parse_iso, read_json, show, \
     write_json
@@ -63,10 +63,19 @@ def nfc(p: str) -> str:
 # --- hashing ---
 
 class Hasher:
+    """Hashes files with the program B3SUM. With '' it uses Python's SHA-256: the system side runs no program that
+    belongs to the user, and only compares files that it hashes itself."""
+
     def __init__(self, b3sum: str):
         self.b3sum = b3sum
 
     def one(self, path: str) -> str:
+        if not self.b3sum:
+            h = hashlib.sha256()
+            with open(path, 'rb') as f:
+                for block in iter(lambda: f.read(1 << 20), b''):
+                    h.update(block)
+            return h.hexdigest()
         r = subprocess.run([self.b3sum, '--no-mmap', '--no-names', '--', path], capture_output=True)
         if r.returncode:
             raise OSError(r.stderr.decode('utf-8', 'replace').strip() or f'b3sum exited with {r.returncode}')
@@ -74,10 +83,11 @@ class Hasher:
 
     def batch(self, paths: list) -> list:
         """The hashes of PATHS, '' for each one that cannot be read."""
-        r = subprocess.run([self.b3sum, '--no-mmap', '--no-names', '--'] + paths, capture_output=True)
-        out = r.stdout.decode().split()
-        if r.returncode == 0 and len(out) == len(paths):
-            return out
+        if self.b3sum:
+            r = subprocess.run([self.b3sum, '--no-mmap', '--no-names', '--'] + paths, capture_output=True)
+            out = r.stdout.decode().split()
+            if r.returncode == 0 and len(out) == len(paths):
+                return out
         hashes = []
         for p in paths:   # one at a time, to know which file fails
             try:
@@ -455,6 +465,11 @@ def backed_up(run: Run, dest: str, kept: list, after: datetime.datetime, times: 
 
 
 def trash_all(run: Run, source: str, dest: str, label: str, trash_dir: str = '') -> None:
+    with system.hold(run.cfg) as still_held:
+        _trash_all(run, source, dest, label, trash_dir, still_held)
+
+
+def _trash_all(run: Run, source: str, dest: str, label: str, trash_dir: str, still_held) -> None:
     hasher = Hasher(run.cfg.b3sum)
     kept = [i for i in run.items if run.st(i.rel) in KEPT]
     after = parse_iso(run.meta['copied'])
@@ -516,6 +531,7 @@ def trash_all(run: Run, source: str, dest: str, label: str, trash_dir: str = '')
         if os.path.lexists(to):
             raise Fail(f'already in the Trash folder: {show(to)}')
         os.makedirs(os.path.dirname(to), exist_ok=True)
+        still_held()
         run.write(it.rel, 'planned', to=to, before=before)
         try:
             os.rename(src, to)

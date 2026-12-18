@@ -1,7 +1,10 @@
 ---
 # mpereira-backup, the restic backups: see files/mpereira-backup/README.md. The
 # code is in files/mpereira-backup; change it there, not in place. The Brewfile
-# installs restic, b3sum, fclones and terminal-notifier.
+# installs b3sum, fclones and terminal-notifier.
+#
+# The scheduled backups run as root with Full Disk Access, so all that they run
+# or believe belongs to root, in mpereira_backup_root.
 
 # restic records the host name in each snapshot and lock. Without a fixed one
 # macOS takes it from the network, and two Macs' backups can mix. A dry run
@@ -21,161 +24,275 @@
     quiet: true
   when: mpereira_backup_config | length > 0 and not ansible_check_mode
 
-- name: Create the mpereira-backup folders
+# Before any change: with settings from before the tool belonged to root, the
+# steps below would remove a working install and put nothing in its place.
+- name: Require settings for an install that belongs to root
+  ansible.builtin.assert:
+    that:
+      - mpereira_backup_config.home is defined
+      - mpereira_backup_config.state_dir is not defined
+      - mpereira_backup_secret_files | length > 0
+      - >-
+        mpereira_backup_secret_files | map(attribute='path') | map('dirname') | unique | list
+        == [mpereira_backup_root ~ '/secrets']
+    fail_msg: >-
+      The private vars are older than this role. They need "home", no "state_dir", and secret files in
+      "{{ '{{ mpereira_backup_root }}' }}/secrets". Update mpereira-org, and run this again.
+    quiet: true
+  when: mpereira_backup_config | length > 0
+
+# --- the tool -----------------------------------------------------------------
+
+- name: Create the folders of mpereira-backup
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ mpereira_backup_root }}/{{ item.path }}"
     state: directory
-    mode: "0755"
+    owner: root
+    group: wheel
+    mode: "{{ item.mode }}"
   loop:
-    - "{{ mpereira_backup_lib_dir }}/mpereira_backup"
-    - "{{ mpereira_backup_lib_dir }}/share"
-    - "{{ mpereira_backup_lib_dir }}/launcher"
+    - {path: "", mode: "0755"}
+    - {path: bin, mode: "0755"}
+    - {path: lib, mode: "0755"}
+    - {path: lib/mpereira_backup, mode: "0755"}
+    - {path: lib/share, mode: "0755"}
+    - {path: lib/launcher, mode: "0755"}
+    - {path: public, mode: "0755"}
+    - {path: public/notifications, mode: "0755"}
+    - {path: cache, mode: "0700"}
+    - {path: secrets, mode: "0700"}
+    - {path: state, mode: "0700"}
+    - {path: state/logs, mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+  become: true
 
-- name: Install the mpereira-backup package
+- name: Install the files of mpereira-backup
   ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "{{ mpereira_backup_lib_dir }}/mpereira_backup/"
+    src: "{{ item.src }}"
+    dest: "{{ mpereira_backup_root }}/lib/{{ item.dest }}/"
+    owner: root
+    group: wheel
     mode: "0644"
-  with_fileglob:
-    - mpereira-backup/mpereira_backup/*.py
-
-- name: Install the files that come with mpereira-backup
-  ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "{{ mpereira_backup_lib_dir }}/share/"
-    mode: "0644"
-  with_fileglob:
-    - mpereira-backup/share/*
+  loop: >-
+    {{ lookup('ansible.builtin.fileglob', 'mpereira-backup/mpereira_backup/*.py', wantlist=True)
+       | map('community.general.dict_kv', 'src') | map('combine', {'dest': 'mpereira_backup'}) | list
+       + lookup('ansible.builtin.fileglob', 'mpereira-backup/share/*', wantlist=True)
+       | map('community.general.dict_kv', 'src') | map('combine', {'dest': 'share'}) | list
+       + [{'src': 'mpereira-backup/launcher/mpereira-backup-launch.c', 'dest': 'launcher'}] }}
+  loop_control:
+    label: "{{ item.src | basename }}"
+  become: true
 
 - name: Install the mpereira-backup command
   ansible.builtin.template:
     src: mpereira-backup.j2
-    dest: "{{ mpereira_backup_bin }}"
+    dest: "{{ mpereira_backup_root }}/bin/mpereira-backup"
+    owner: root
+    group: wheel
     mode: "0755"
+  become: true
 
-# The launcher is what Full Disk Access is given to. A new build has a new code hash, and macOS then asks for the access
-# again, so it is built only when its source or the program it starts changes.
-- name: Install the launcher's source
-  ansible.builtin.copy:
-    src: mpereira-backup/launcher/mpereira-backup-launch.c
-    dest: "{{ mpereira_backup_lib_dir }}/launcher/mpereira-backup-launch.c"
+- name: Download restic
+  ansible.builtin.get_url:
+    url: "https://github.com/restic/restic/releases/download/v{{ mpereira_backup_restic_version }}/\
+      restic_{{ mpereira_backup_restic_version }}_darwin_arm64.bz2"
+    dest: "{{ mpereira_backup_root }}/lib/restic-{{ mpereira_backup_restic_version }}.bz2"
+    checksum: "sha256:{{ mpereira_backup_restic_sha256 }}"
+    owner: root
+    group: wheel
     mode: "0644"
-  register: mpereira_backup_launcher_source
+  register: mpereira_backup_restic_download
+  when: not ansible_check_mode   # the folder can be missing in a dry run
+  become: true
 
-- name: Record the program that the launcher starts
-  ansible.builtin.copy:
-    content: "{{ mpereira_backup_bin }}\n"
-    dest: "{{ mpereira_backup_lib_dir }}/launcher/program"
-    mode: "0644"
-  register: mpereira_backup_launcher_program
-
-- name: Check for the launcher
+- name: Check for restic
   ansible.builtin.stat:
-    path: "{{ mpereira_backup_launcher }}"
-  register: mpereira_backup_launcher_stat
+    path: "{{ mpereira_backup_root }}/bin/restic"
+  register: mpereira_backup_restic
+  become: true
 
-- name: Build the launcher
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/cc
-      - -O2
-      - -Wall
-      - "-DPROGRAM={{ mpereira_backup_bin | to_json }}"
-      - -o
-      - "{{ mpereira_backup_launcher }}"
-      - "{{ mpereira_backup_lib_dir }}/launcher/mpereira-backup-launch.c"
-  when: >-
-    mpereira_backup_launcher_source.changed or mpereira_backup_launcher_program.changed or
-    not mpereira_backup_launcher_stat.stat.exists
-  register: mpereira_backup_launcher_built
+# Unpacked beside its place and moved there: a backup that runs keeps the old one.
+- name: Unpack restic  # noqa: no-handler
+  ansible.builtin.shell:
+    cmd: >-
+      set -e;
+      /usr/bin/bunzip2 -c "lib/restic-{{ mpereira_backup_restic_version }}.bz2" > bin/restic.new;
+      /bin/chmod 0755 bin/restic.new;
+      /bin/mv -f bin/restic.new bin/restic
+    chdir: "{{ mpereira_backup_root }}"
+    executable: /bin/sh
+  when: mpereira_backup_restic_download.changed or not mpereira_backup_restic.stat.exists
   changed_when: true
+  become: true
 
-# Not handlers: the agent below must start the signed launcher.
-- name: Sign the launcher  # noqa: no-handler
-  ansible.builtin.command:
-    argv: [/usr/bin/codesign, --force, --sign, "-", --identifier, "{{ mpereira_backup_label }}", "{{ mpereira_backup_launcher }}"]
-  when: mpereira_backup_launcher_built.changed
-  changed_when: true
-
-- name: Say that the launcher needs Full Disk Access  # noqa: no-handler
-  ansible.builtin.debug:
-    msg: >-
-      {{ mpereira_backup_launcher }} is new. In System Settings › Privacy & Security › Full Disk Access, remove it if it
-      is listed, then click + and add it (in the file dialog, Command-Shift-G and type its path). Without the access,
-      the scheduled backups cannot read some folders, such as Mail and Messages.
-  when: mpereira_backup_launcher_built.changed
-
-- name: Create the settings and state folders
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    mode: "0700"
+- name: Build the launchers
+  ansible.builtin.include_tasks: backup-launcher.yml
+  vars:
+    backup_launcher_build: >-
+      {{ lookup('ansible.builtin.file', 'mpereira-backup/launcher/mpereira-backup-launch.c', rstrip=false)
+         | hash('sha256') }} {{ backup_launcher | to_json }} {{ mpereira_backup_root }}
   loop:
-    - "{{ mpereira_backup_config_file | dirname }}"
-    - "{{ mpereira_backup_state_dir }}"
-    - "{{ mpereira_backup_state_dir }}/logs"
-  when: mpereira_backup_config | length > 0
+    - name: mpereira-backup-launch
+      verb: scheduled
+      flags: [-DSYSTEM_SIDE]
+      mode: "0700"
+      label: org.mpereira.backup
+    - name: mpereira-backup-agent
+      verb: agent
+      flags: []
+      mode: "0755"
+      label: org.mpereira.backup.agent
+  loop_control:
+    loop_var: backup_launcher
+    label: "{{ backup_launcher.name }}"
+
+# --- the settings ---------------------------------------------------------------
 
 - name: Install the settings
   ansible.builtin.copy:
     content: "{{ mpereira_backup_config | to_nice_json(indent=2) }}\n"
-    dest: "{{ mpereira_backup_config_file }}"
-    mode: "0600"
+    dest: "{{ mpereira_backup_root }}/config.json"
+    owner: root
+    group: wheel
+    mode: "0644"
   when: mpereira_backup_config | length > 0
+  become: true
 
-- name: Create the folders of the secret files
-  ansible.builtin.file:
-    path: "{{ item.path | dirname }}"
-    state: directory
-    mode: "0700"
+- name: Install the secret files
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ item.path }}"
+    owner: root
+    group: wheel
+    mode: "0600"
   loop: "{{ mpereira_backup_secret_files }}"
   loop_control:
     label: "{{ item.path }}"
   # The label shortens only the heading: with -v, each result still prints the whole item,
   # contents and all.
   no_log: true
+  become: true
 
-- name: Install the secret files
-  ansible.builtin.copy:
-    content: "{{ item.content }}"
-    dest: "{{ item.path }}"
-    mode: "0600"
-  loop: "{{ mpereira_backup_secret_files }}"
-  loop_control:
-    label: "{{ item.path }}"
-  no_log: true
-
-- name: Check that the settings load
+- name: Check the settings and what they name
   ansible.builtin.command:
-    argv: ["{{ mpereira_backup_bin }}", --config, "{{ mpereira_backup_config_file }}", status]
+    argv: ["{{ mpereira_backup_root }}/bin/mpereira-backup", check-settings]
   changed_when: false
   when: mpereira_backup_config | length > 0
+  become: true
 
-- name: Install the LaunchAgent
-  ansible.builtin.template:
-    src: org.mpereira.backup.plist.j2
-    dest: "{{ home_directory }}/Library/LaunchAgents/{{ mpereira_backup_label }}.plist"
-    mode: "0644"
-  register: mpereira_backup_plist
-  when: mpereira_backup_config | length > 0 and mpereira_backup_launch_agent
+# --- the install from before, which belonged to the user --------------------------
+#
+# Each thing on its own, on every run: one that stays would leave the passwords
+# readable by every program of the user. The vault has them.
 
-# A loaded agent keeps its old settings until it is loaded again.
-- name: Unload the LaunchAgent
+- name: Remove the user's old install
+  when: mpereira_backup_config | length > 0
+  block:
+    - name: Unload the old LaunchAgent
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts.user_uid }}/org.mpereira.backup"]
+      register: mpereira_backup_old_agent
+      changed_when: mpereira_backup_old_agent.rc == 0
+      failed_when: false
+
+    - name: Wait until the old LaunchAgent is gone
+      ansible.builtin.command:
+        argv: [/bin/launchctl, print, "gui/{{ ansible_facts.user_uid }}/org.mpereira.backup"]
+      register: mpereira_backup_old_agent_left
+      until: mpereira_backup_old_agent_left.rc != 0
+      retries: 30
+      delay: 2
+      changed_when: false
+      failed_when: mpereira_backup_old_agent_left.rc == 0
+      when: not ansible_check_mode
+
+    - name: Remove the old files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ home_directory }}/Library/LaunchAgents/org.mpereira.backup.plist"
+        - /usr/local/bin/mpereira-backup-launch
+        - "{{ home_directory }}/.local/share/mpereira-backup"
+        - "{{ home_directory }}/.config/mpereira-backup"
+
+    - name: Remove the old secret files
+      ansible.builtin.file:
+        path: "{{ home_directory }}/.config/restic/{{ item }}"
+        state: absent
+      loop: "{{ mpereira_backup_secret_files | map(attribute='path') | map('basename') | list }}"
+
+- name: Link the command into the PATH
+  ansible.builtin.file:
+    src: "{{ mpereira_backup_root }}/bin/mpereira-backup"
+    dest: "{{ mpereira_backup_link }}"
+    state: link
+    force: true
+
+# --- the repositories and launchd ---------------------------------------------------
+
+# A repository on a drive that is away (exit 69) waits: its first backup fails,
+# and the notification says to run this command.
+- name: Give the repositories on this Mac's drives to root
   ansible.builtin.command:
-    argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts.user_uid }}/{{ mpereira_backup_label }}"]
-  register: mpereira_backup_bootout
-  failed_when: false
-  changed_when: mpereira_backup_bootout.rc == 0
-  when: mpereira_backup_plist.changed or mpereira_backup_launcher_built.changed
+    argv: ["{{ mpereira_backup_root }}/bin/mpereira-backup", adopt, "{{ item.key }}"]
+  loop: "{{ mpereira_backup_config.repositories | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: item.value.repository is match('/')
+  register: mpereira_backup_adopt
+  changed_when: "'changed' in mpereira_backup_adopt.stdout"
+  failed_when: mpereira_backup_adopt.rc not in [0, 69]
+  become: true
 
-- name: Load the LaunchAgent
-  ansible.builtin.command:
-    argv:
-      - /bin/launchctl
-      - bootstrap
-      - "gui/{{ ansible_facts.user_uid }}"
-      - "{{ home_directory }}/Library/LaunchAgents/{{ mpereira_backup_label }}.plist"
-  when: >-
-    (mpereira_backup_plist.changed or mpereira_backup_launcher_built.changed) and
-    mpereira_backup_config | length > 0 and mpereira_backup_launch_agent
-  changed_when: true
+- name: Start the backups on a schedule
+  when: mpereira_backup_config | length > 0
+  block:
+    - name: Create the state folder of the user's side
+      ansible.builtin.file:
+        path: "{{ home_directory }}/.local/state/mpereira-backup/logs"
+        state: directory
+        mode: "0700"
+
+    - name: Install the LaunchDaemon
+      ansible.builtin.template:
+        src: org.mpereira.backup.plist.j2
+        dest: /Library/LaunchDaemons/org.mpereira.backup.plist
+        owner: root
+        group: wheel
+        mode: "0644"
+      register: mpereira_backup_daemon_plist
+      become: true
+
+    - name: Install the LaunchAgent
+      ansible.builtin.template:
+        src: org.mpereira.backup.agent.plist.j2
+        dest: "{{ home_directory }}/Library/LaunchAgents/org.mpereira.backup.agent.plist"
+        mode: "0644"
+      register: mpereira_backup_agent_plist
+
+    - name: Load the launchd jobs
+      ansible.builtin.include_tasks: backup-launchd.yml
+      loop:
+        - label: org.mpereira.backup
+          domain: system
+          plist: /Library/LaunchDaemons/org.mpereira.backup.plist
+          changed: "{{ mpereira_backup_daemon_plist.changed or
+                       'org.mpereira.backup' in mpereira_backup_new_launchers | default([]) }}"
+        - label: org.mpereira.backup.agent
+          domain: "gui/{{ ansible_facts.user_uid }}"
+          plist: "{{ home_directory }}/Library/LaunchAgents/org.mpereira.backup.agent.plist"
+          changed: "{{ mpereira_backup_agent_plist.changed or
+                       'org.mpereira.backup.agent' in mpereira_backup_new_launchers | default([]) }}"
+      loop_control:
+        loop_var: backup_job
+        label: "{{ backup_job.label }}"
+
+- name: Say that the launcher needs Full Disk Access
+  ansible.builtin.debug:
+    msg: >-
+      {{ mpereira_backup_root }}/bin/mpereira-backup-launch is new. Give it Full Disk Access in System Settings › Privacy &
+      Security: see "Full Disk Access" in files/mpereira-backup/README.md. Without the access, the backups leave out some
+      folders, such as Mail and Messages.
+  when: "'org.mpereira.backup' in mpereira_backup_new_launchers | default([])"

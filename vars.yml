@@ -126,27 +126,29 @@ touch_id_secret_idle_timeout_seconds: 60
 # mpereira-backup ##########################################################
 #############################################################################
 
-# Where the tool is installed: the package in the home folder, so that nothing
-# here needs root, and the commands next to touch-id-secret. Full Disk Access is
-# given to the launcher, so moving it needs a new grant.
-mpereira_backup_lib_dir: "{{ home_directory }}/.local/share/mpereira-backup"
-mpereira_backup_bin: /usr/local/bin/mpereira-backup
-mpereira_backup_launcher: /usr/local/bin/mpereira-backup-launch
+# The folder of the tool. It belongs to root, with the settings, the passwords and
+# restic in it: the backups have Full Disk Access, and no other program may
+# change what runs with it. See "Full Disk Access" in
+# files/mpereira-backup/README.md.
+mpereira_backup_root: /Library/Application Support/mpereira-backup
+mpereira_backup_link: /usr/local/bin/mpereira-backup
 
-mpereira_backup_config_file: "{{ home_directory }}/.config/mpereira-backup/config.json"
-mpereira_backup_state_dir: "{{ home_directory }}/.local/state/mpereira-backup"
+# restic for the backups: the official release, not Homebrew's, whose folder any
+# program of yours can write to. The checksum is in the release's SHA256SUMS.
+mpereira_backup_restic_version: 0.20.0
+mpereira_backup_restic_sha256: 0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377dfb7
 
 # The settings of config.json, as YAML, and the files with secrets that they
-# name ({path: ..., content: ...}, written readable only by you). Both come from
-# the private vars. While the settings are empty, only the tool is installed: no
-# settings file and no LaunchAgent. See files/mpereira-backup/README.md.
+# name ({path: ..., content: ...}, under "{{ mpereira_backup_root }}/secrets").
+# Both come from the private vars. While the settings are empty, only the tool is
+# installed, and nothing starts it. See files/mpereira-backup/README.md.
 mpereira_backup_config: {}
 mpereira_backup_secret_files: []
 
-# The LaunchAgent that starts "mpereira-backup run".
-mpereira_backup_launch_agent: true
-mpereira_backup_label: org.mpereira.backup
+# How often launchd starts the backups, and the agent that shows their
+# notifications and copies new photos and videos.
 mpereira_backup_interval_seconds: 3600
+mpereira_backup_agent_interval_seconds: 900
 
 #############################################################################
 # Claude Code ##############################################################

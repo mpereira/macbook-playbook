@@ -14,6 +14,7 @@ DEFAULT_PATH = '~/.config/mpereira-backup/config.json'
 PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARE_DIR = os.path.join(PACKAGE_DIR, 'share')
 JOB_KINDS = ('backup', 'check', 'health', 'copy-media')
+USER_JOB_KINDS = ('copy-media',)
 DUE_KEYS = ('every_hours', 'every_days', 'daily_at', 'monthly_on')
 RETENTION_KEYS = ('keep-last', 'keep-hourly', 'keep-daily', 'keep-weekly', 'keep-monthly', 'keep-yearly', 'keep-within',
                   'keep-tag')
@@ -136,6 +137,31 @@ class Config:
     zpool: str
     quarantine: Quarantine | None = None
     dedupe: Dedupe | None = None
+    root: str = ''         # the folder of the installed tool, which belongs to root; '' runs it as one side, for its user
+    side: str = ''         # with a root: 'system' (as root) or 'user' (see system.py)
+    public_dir: str = ''   # with a root: what the system side lets everyone read
+
+    @property
+    def label(self) -> str:
+        """The name of the system side's launchd job."""
+        return 'org.mpereira.backup'
+
+    def on_this_side(self, kind: str) -> bool:
+        """Whether this side runs the jobs of KIND. copy-media writes files that its user can read, so it must not have
+        the system side's access: it runs on the user's side."""
+        return not self.side or (kind in USER_JOB_KINDS) == (self.side == 'user')
+
+    def side_jobs(self) -> list:
+        return [n for n, j in self.jobs.items() if self.on_this_side(j.kind)]
+
+    @property
+    def shared_state(self) -> str:
+        """The state.json that says when a repository was checked last."""
+        return os.path.join(self.public_dir if self.side == 'user' else self.state_dir, 'state.json')
+
+    @property
+    def public_logs(self) -> str:
+        return os.path.join(self.public_dir, 'logs') if self.side == 'system' else ''
 
 
 def _expand(p: str, home: str) -> str:
@@ -193,8 +219,9 @@ def _due(d, where: str) -> dict:
     return d
 
 
-def load(path: str | None = None) -> Config:
-    path = os.path.expanduser(path or os.environ.get('MPEREIRA_BACKUP_CONFIG') or DEFAULT_PATH)
+def load(path: str | None = None, root: str = '', side: str = '') -> Config:
+    """The settings in PATH; with ROOT, those of the installed tool, for SIDE."""
+    path = os.path.join(root, 'config.json') if root else os.path.expanduser(path or os.environ.get('MPEREIRA_BACKUP_CONFIG') or DEFAULT_PATH)
     try:
         with open(path, encoding='utf-8') as f:
             raw = json.load(f)
@@ -202,14 +229,24 @@ def load(path: str | None = None) -> Config:
         raise Fail(f'no settings file at {path}: copy config.example.json there, or pass --config', 78)
     except ValueError as e:
         raise Fail(f'{path}: not valid JSON: {e}', 78)
-    return parse(raw, path)
+    return parse(raw, path, root, side)
 
 
-def parse(raw: dict, path: str = '<settings>') -> Config:
+# In an installed tool these follow from its folder, so that no setting can point root at a file that is not root's.
+NOT_INSTALLED = ('state_dir', 'lock_file', 'restic', 'path')
+
+
+def parse(raw: dict, path: str = '<settings>', root: str = '', side: str = '') -> Config:
     _take(raw, path, ('home', 'state_dir', 'restic', 'b3sum', 'zpool', 'notify', 'pause_files', 'lock_file',
                       'drives', 'repositories', 'jobs', 'copy_media', 'trash_requires', 'quarantine', 'dedupe', 'path',
                       '//'))
-    home = raw.get('home') or os.path.expanduser('~')
+    home = raw.get('home') or ('' if root else os.path.expanduser('~'))
+    if root:
+        if not os.path.isabs(home) or home.rstrip('/') in ('', '/var/root', '/private/var/root'):
+            raise Fail(f'{path}: "home" must be the home folder of the user that owns the files', 78)
+        wrong = sorted(set(raw) & set(NOT_INSTALLED))
+        if wrong:
+            raise Fail(f'{path}: {", ".join(wrong)} cannot be set in an installed tool', 78)
     x = lambda p: _expand(p, home)   # noqa: E731
 
     drives = {}
@@ -365,6 +402,16 @@ def parse(raw: dict, path: str = '<settings>') -> Config:
         if not isinstance(dedupe.within_tier, bool):
             raise Fail(f'{w}.within_tier: must be true or false', 78)
 
+    if root:
+        own = side == 'system'
+        state_dir = os.path.join(root, 'state') if own else os.path.join(home, '.local/state/mpereira-backup')
+        for r in repos.values():
+            if not r.cache_dir and not r.drive:
+                r.cache_dir = os.path.join(root, 'cache')
+        raw = {**raw, 'state_dir': state_dir, 'restic': os.path.join(root, 'bin/restic'),
+               'path': '/usr/bin:/bin:/usr/sbin:/sbin'}
+        if own:
+            raw['b3sum'] = ''   # Homebrew's programs belong to the user: see Hasher
     notify = raw.get('notify', ['/opt/homebrew/bin/terminal-notifier', '-title', '{title}', '-message', '{message}'])
     state_dir = x(raw.get('state_dir', '~/.local/state/mpereira-backup'))
     return Config(
@@ -374,7 +421,8 @@ def parse(raw: dict, path: str = '<settings>') -> Config:
         notify=notify,
         pause_files=[x(p) for p in _list(raw, 'pause_files', path)], drives=drives, repositories=repos, jobs=jobs,
         media=media, trash_requires=trash_requires, quarantine=quarantine, dedupe=dedupe,
-        env_path=raw.get('path', '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'))
+        env_path=raw.get('path', '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'),
+        root=root, side=side, public_dir=os.path.join(root, 'public') if root else '')
 
 
 def _share(p: str) -> str:

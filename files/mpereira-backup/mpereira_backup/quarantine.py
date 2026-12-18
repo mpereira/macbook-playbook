@@ -43,7 +43,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 
-from . import build_outputs, restic
+from . import build_outputs, restic, system
 from .config import Config, Repository
 from .transfer import BATCH_BYTES, BATCH_FILES, Hasher, nfc
 from .units import excludes_of, home_paths, snapshot_time
@@ -286,9 +286,7 @@ def snapshot_nodes(cfg: Config, repo: Repository, snap_id: str, wanted: set) -> 
     folders = sorted({os.path.dirname(p) for p in wanted})
     args = ['--no-lock', 'ls', '--json', '--recursive', snap_id] + _outermost(folders)
     nodes = {}
-    with tempfile.TemporaryFile() as err, subprocess.Popen(
-            restic.command(cfg, repo, args), env=restic.environment(cfg, repo), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=err) as p:
+    with tempfile.TemporaryFile() as err, restic.start(cfg, repo, args, stdout=subprocess.PIPE, stderr=err) as p:
         assert p.stdout
         for line in p.stdout:
             try:
@@ -318,15 +316,18 @@ def _outermost(folders: list) -> list:
     return out
 
 
-def dump_hash(cfg: Config, repo: Repository, snap_id: str, path: str) -> str:
+def dump_hash(cfg: Config, repo: Repository, snap_id: str, path: str, log: Log | None = None) -> str:
     """The hash of PATH as the snapshot holds it, read back from the repository; '' if it cannot be read."""
-    with subprocess.Popen(restic.command(cfg, repo, ['--no-lock', 'dump', snap_id, path]),
-                          env=restic.environment(cfg, repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as d:
+    with tempfile.TemporaryFile() as err, restic.start(cfg, repo, ['--no-lock', 'dump', snap_id, path],
+                                                       stdout=subprocess.PIPE, stderr=err) as d:
         b = subprocess.run([cfg.b3sum, '--no-names'], stdin=d.stdout, capture_output=True)
         assert d.stdout
         d.stdout.close()
         if d.wait() != 0 or b.returncode != 0:
+            err.seek(0)
+            why = err.read().decode('utf-8', 'replace').strip().splitlines()
+            if log:
+                log(f'{repo.name}: cannot read {show(path)} back: {why[-1] if why else "no message"}')
             return ''
     return b.stdout.decode().strip()
 
@@ -579,7 +580,7 @@ def check(cfg: Config, batch: str, log: Log, rng: random.Random | None = None) -
             res.one_backup += 1
 
     # Each repository that must hold a keeper: reachable, and checked lately.
-    st = read_json(os.path.join(cfg.state_dir, 'state.json'), {})
+    st = read_json(cfg.shared_state, {})
     for rn in sorted(need):
         repo = cfg.repositories[rn]
         if not restic.drive_ready(cfg, repo):
@@ -651,7 +652,7 @@ def check(cfg: Config, batch: str, log: Log, rng: random.Random | None = None) -
         for i, (sid, k) in enumerate(todo_reads, 1):
             key = f'{sid} {k}'
             if not done.get(key):   # a read that failed before is tried again
-                done[key] = dump_hash(cfg, repo, sid, k)
+                done[key] = dump_hash(cfg, repo, sid, k, log)
                 saved.save()
             if not done[key]:
                 bad[k] = f'{rn}: cannot be read back from snapshot {sid[:8]}'
@@ -775,6 +776,11 @@ def purge(cfg: Config, batch: str, log: Log, dry_run: bool = False) -> int:
         log(f'{label}: nothing removed: the newest file was put in the quarantine on {iso(put)}; a purge may start on '
             f'{ready:%Y-%m-%d} ({q.min_age_days:g} days later)')
         return 75
+    with system.hold(cfg) as still_held:
+        return _purge(cfg, q, batch, path, label, log, dry_run, still_held)
+
+
+def _purge(cfg: Config, q, batch: str, path: str, label: str, log: Log, dry_run: bool, still_held) -> int:
     res = check(cfg, batch, log)
     report(res, batch, log)
     if not res.ok:
@@ -816,6 +822,7 @@ def purge(cfg: Config, batch: str, log: Log, dry_run: bool = False) -> int:
                 removed += 1
                 size += st.st_size
                 continue
+            still_held()
             os.unlink(e.quarantine)
             journal.write(e.line('purged'))
             journal.flush()

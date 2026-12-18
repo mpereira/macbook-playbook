@@ -17,11 +17,11 @@ import re
 import subprocess
 import sys
 
-from . import restic, units, verify
+from . import public, restic, system, units, verify
 from .units import local_folder
 from .config import Config, Job, drive_of_path
-from .util import Fail, Lock, Log, full_disk_access, human_age, human_bytes, iso, mounted, note_step, notify, now, \
-    parse_iso, read_json, running_path, write_json
+from .util import Fail, Lock, Log, clear_running, full_disk_access, human_age, human_bytes, iso, mounted, note_step, \
+    notify, now, parse_iso, read_json, running_path, write_json, write_public, write_running
 
 SLACK = datetime.timedelta(minutes=10)   # launchd's hourly start drifts; a job due "every hour" runs at each start
 CONTINUE_WITHIN_HOURS = 24               # a backup that stopped less than this ago continues where it stopped
@@ -33,9 +33,11 @@ TITLE = 'mpereira-backup'
 
 
 class State:
-    """STATE_DIR/state.json. Written only while the lock is held."""
+    """STATE_DIR/state.json. Written only while the lock is held. The system side also writes the part of it that
+    everyone may read to public/state.json."""
 
     def __init__(self, cfg: Config):
+        self.public = os.path.join(cfg.public_dir, 'state.json') if cfg.side == 'system' else ''
         self.path = os.path.join(cfg.state_dir, 'state.json')
         self.data = read_json(self.path, {})
         for k in ('jobs', 'sources', 'repos'):
@@ -54,6 +56,23 @@ class State:
 
     def save(self) -> None:
         write_json(self.path, self.data)
+        if self.public:
+            write_public(self.public, public.state(self.data))
+
+
+def view(cfg: Config) -> State:
+    """The state that status shows. The user's side reads what the system side publishes, and adds its own jobs."""
+    st = State(cfg)
+    if cfg.side == 'user':
+        own = st.data['jobs']
+        st.data = read_json(cfg.shared_state, {})
+        for k in ('jobs', 'sources', 'repos'):
+            st.data.setdefault(k, {})
+        for name in cfg.side_jobs():
+            st.data['jobs'].pop(name, None)
+            if name in own:
+                st.data['jobs'][name] = own[name]
+    return st
 
 
 # --- when a job is due ---
@@ -125,13 +144,15 @@ def retry_after(job: Job, j: dict) -> datetime.datetime | None:
 # --- pause ---
 
 def own_pause_file(cfg: Config) -> str:
-    return os.path.join(cfg.state_dir, 'PAUSED')
+    return os.path.join(cfg.public_dir or cfg.state_dir, 'PAUSED')   # both sides stop for the same file
 
 
 def paused(cfg: Config) -> str:
     """Why the scheduled runs are paused, or '' if they are not."""
     for p in [own_pause_file(cfg)] + cfg.pause_files:
         if os.path.lexists(p):
+            if cfg.side == 'system' and p != own_pause_file(cfg):
+                return p   # not its text: the file could be a link to one that only the system side can read
             try:
                 with open(p, errors='replace') as f:
                     why = f.read().strip().replace('\t', ' ')
@@ -143,7 +164,7 @@ def paused(cfg: Config) -> str:
 
 def pause(cfg: Config, reason: str) -> None:
     from .util import write_atomic
-    write_atomic(own_pause_file(cfg), f'{iso()} {reason}\n')
+    write_atomic(own_pause_file(cfg), f'{iso()} {reason}\n', 0o644 if cfg.side else None)
 
 
 def resume(cfg: Config) -> bool:
@@ -178,25 +199,25 @@ def run_backup(cfg: Config, job: Job, st: State, log: Log) -> str:
     if not res.done and res.skipped and res.rc == 0:
         raise Skip('; '.join(f'{k}: {v}' for k, v in res.skipped.items()))
     if res.rc not in (0, 3):
-        raise Fail(exit_message('restic', res.rc, repo.name), res.rc)
+        raise Fail(exit_message('restic', res.rc, repo.name), res.rc, public=True)
     message = f'{len(res.done)} sources backed up in {res.units} snapshots'
     if res.skipped:
         message += '; skipped: ' + '; '.join(f'{k} ({v})' for k, v in res.skipped.items())
     if repo.forget_after_backup:
-        note_step(cfg.state_dir, f'forgetting old snapshots in {repo.name}')
+        note_step(cfg, f'forgetting old snapshots in {repo.name}')
         rc = restic.run(cfg, repo, restic.forget_args(repo, dry_run=False), log, nice=job.nice)
         if rc != 0:
-            raise Fail(exit_message('forget', rc, repo.name), rc)
+            raise Fail(exit_message('forget', rc, repo.name), rc, public=True)
         r = st.repo(repo.name)
         last = parse_iso(r.get('last_prune'))
         if repo.prune_every_days and (last is None or now() - last >= datetime.timedelta(days=repo.prune_every_days)):
-            note_step(cfg.state_dir, f'pruning {repo.name}')
+            note_step(cfg, f'pruning {repo.name}')
             rc = restic.run(cfg, repo, ['prune'] + repo.prune_args, log, nice=job.nice)
             if rc != 0:
-                raise Fail(exit_message('prune', rc, repo.name), rc)
+                raise Fail(exit_message('prune', rc, repo.name), rc, public=True)
             r['last_prune'] = iso()
     if res.rc == 3 and not (res.attribute_errors and not res.other_errors):
-        raise Fail(f'{message}, but restic could not read some files (exit 3); see the log', 3)
+        raise Fail(f'{message}, but restic could not read some files (exit 3); see the log', 3, public=True)
     warnings = []
     if res.rc == 3:
         # restic backed up every file; only some extended attributes are missing from the snapshots
@@ -207,7 +228,7 @@ def run_backup(cfg: Config, job: Job, st: State, log: Log) -> str:
                 f'{human_bytes(repo.max_added_bytes)}; look in the log for what it added, and exclude what can be '
                 f'rebuilt')
         warnings.append(grew)
-        notify(cfg.notify, f'{TITLE}: {repo.name} grew', grew[0].upper() + grew[1:] + '.', log)
+        notify(cfg, f'{TITLE}: {repo.name} grew', grew[0].upper() + grew[1:] + '.', log)
     for w in warnings:
         log(f'{repo.name}: warning: {w}')
     return '; '.join([message] + [f'warning: {w}' for w in warnings])
@@ -242,13 +263,13 @@ def run_check(cfg: Config, job: Job, st: State, log: Log) -> str:
         args = ['check']
         if job.read_data_subset:
             args += ['--read-data-subset', f'{now().month}/12']
-        note_step(cfg.state_dir, f'checking {name}')
+        note_step(cfg, f'checking {name}')
         log(f'{name}: checking')
         rc = restic.run(cfg, repo, args, log, nice=job.nice)
         if rc == 0:
             st.repo(name)['last_check'] = iso()
         if rc == 0 and job.read_new and local_folder(repo.repository):
-            note_step(cfg.state_dir, f'reading back what {name} gained since the last check')
+            note_step(cfg, f'reading back what {name} gained since the last check')
             rc = read_new_since_last(cfg, repo, st, log)
         if rc == 0:
             passed[name] = iso()
@@ -256,7 +277,7 @@ def run_check(cfg: Config, job: Job, st: State, log: Log) -> str:
     if failed:
         j['passed'] = passed
         why = [f'{n} (locked)' if n in restic.locks else n for n in failed]
-        raise Fail(f'check failed for {", ".join(why)}; see the log')
+        raise Fail(f'check failed for {", ".join(why)}; see the log', public=True)
     j.pop('passed', None)
     if not done and not earlier:
         raise Skip('no repository is reachable: ' + ', '.join(away))
@@ -302,16 +323,16 @@ def run_health(cfg: Config, job: Job, st: State, log: Log) -> str:
         what = f'No backup of {source} in {repo} for {days:.0f} days' if last else \
             f'No backup of {source} in {repo} since this tool started {days:.0f} days ago'
         log(what)
-        notify(cfg.notify, f'{TITLE}: backup overdue', f'{what} (the limit is {limit:g}).', log)
+        notify(cfg, f'{TITLE}: backup overdue', f'{what} (the limit is {limit:g}).', log)
     why = paused(cfg)
     if why:
         log(f'backups are paused: {why}')
-        notify(cfg.notify, f'{TITLE}: backups paused', f'Scheduled backups are paused ({why}). Run mpereira-backup resume.',
+        notify(cfg, f'{TITLE}: backups paused', f'Scheduled backups are paused ({why}). Run mpereira-backup resume.',
                log)
     no_access = st.data.get('full_disk_access') is False
     if no_access:
         log('the scheduled runs do not have Full Disk Access')
-        notify(cfg.notify, f'{TITLE}: no Full Disk Access',
+        notify(cfg, f'{TITLE}: no Full Disk Access',
                'The scheduled backups cannot read some folders. Give Full Disk Access to the launcher (see the README).', log)
     failing = [(n, j) for n, j in st.data['jobs'].items() if j.get('failing_since')]
     for n, j in failing:
@@ -332,24 +353,27 @@ def run_copy_media(cfg: Config, job: Job, st: State, log: Log) -> str:
 KINDS = {'backup': run_backup, 'check': run_check, 'health': run_health, 'copy-media': run_copy_media}
 
 
-def record(cfg: Config, st: State, job: Job, ok: bool, message: str, log: Log) -> None:
+def record(cfg: Config, st: State, job: Job, ok: bool, message: str, log: Log, shown: str | None = None) -> None:
+    """Records how JOB ended. SHOWN is what everyone may read of MESSAGE: a message of a failure can name files."""
     j = st.job(job.name)
     j['last_attempt'] = iso()
     j['message'] = message
+    if cfg.side == 'system':
+        j['public'] = message = message if shown is None else shown
     if ok:
         j['last_success'] = iso()
         j['result'] = 'ok'
         if j.get('failure_notified'):
-            notify(cfg.notify, f'{TITLE}: {job.name} passed', f'{job.name} passes again: {message}', log)
+            notify(cfg, f'{TITLE}: {job.name} passed', f'{job.name} passes again: {message}', log)
         j.pop('failing_since', None)
         j.pop('failure_notified', None)
         if job.notify_success:
-            notify(cfg.notify, f'{TITLE}: {job.name}', job.notify_success, log)
+            notify(cfg, f'{TITLE}: {job.name}', job.notify_success, log)
     else:
         j['result'] = 'failed'
         j.setdefault('failing_since', iso())
         # one notification for each failure; one that did not go out is tried again at the next failed run
-        if not j.get('failure_notified') and notify(cfg.notify, f'{TITLE}: {job.name} failed', message, log):
+        if not j.get('failure_notified') and notify(cfg, f'{TITLE}: {job.name} failed', message, log):
             j['failure_notified'] = iso()
 
 
@@ -362,22 +386,18 @@ def keep_locks(st: State, job: Job) -> None:
         j.pop('locks', None)
 
 
-def run_job(cfg: Config, job: Job, st: State, runlog: Log) -> str:
+def run_job(cfg: Config, job: Job, st: State, runlog: Log, then: tuple = ()) -> str:
     """Runs one job now, records it, and returns 'ok', 'failed', or 'skipped'. While it runs, STATE/running.json names
-    it, with what it does now (util.note_step) and its log, for status."""
-    log = Log(os.path.join(cfg.state_dir, 'logs'), job.name)
+    it, with what it does now (util.note_step), its log, and the jobs that can follow (THEN), for status."""
+    log = Log(os.path.join(cfg.state_dir, 'logs'), job.name, public=cfg.public_logs)
     log(f'--- {job.name} ({job.kind}) started')
     restic.locks.clear()
-    running = running_path(cfg.state_dir)
-    write_json(running, {'job': job.name, 'pid': os.getpid(), 'started': iso(), 'step': '',
-                         'log': getattr(log, 'path', '')})
+    write_running(cfg, {'job': job.name, 'pid': os.getpid(), 'started': iso(), 'step': '',
+                        'log': getattr(log, 'path', ''), 'then': list(then)})
     try:
         return _run_job(cfg, job, st, runlog, log)
     finally:
-        try:
-            os.remove(running)
-        except FileNotFoundError:
-            pass
+        clear_running(cfg)
 
 
 def _run_job(cfg: Config, job: Job, st: State, runlog: Log, log: Log) -> str:
@@ -393,7 +413,7 @@ def _run_job(cfg: Config, job: Job, st: State, runlog: Log, log: Log) -> str:
         log(f'{job.name} failed: {e}')
         runlog(f'{job.name}: failed: {e}')
         keep_locks(st, job)
-        record(cfg, st, job, False, str(e), log)
+        record(cfg, st, job, False, str(e), log, e.public)
         st.save()
         return 'failed'
     except Exception as e:   # a bug: recorded and notified as a failure, so it does not fail in silence
@@ -401,7 +421,8 @@ def _run_job(cfg: Config, job: Job, st: State, runlog: Log, log: Log) -> str:
         import traceback
         log(traceback.format_exc().rstrip())
         keep_locks(st, job)
-        record(cfg, st, job, False, f'error in mpereira-backup: {e!r}', log)
+        record(cfg, st, job, False, f'error in mpereira-backup: {e!r}', log,
+               'failed with an error in mpereira-backup; see the log')
         st.save()
         return 'failed'
     log(f'{job.name} passed: {message}')
@@ -422,24 +443,28 @@ def ordered(selected: list) -> list:
     return sorted(selected, key=lambda job: KIND_ORDER.get(job.kind, len(KIND_ORDER)))
 
 
-def run(cfg: Config, names: list, force: bool = False) -> int:
+def run(cfg: Config, names: list, force: bool = False, wait: bool = False) -> int:
     """What launchd starts. Runs the jobs in NAMES (all if empty) that are due, or all of them with FORCE.
-    Exit 0 unless a job failed (1)."""
+    Exit 0 unless a job failed (1). In an installed tool, only the jobs of this side (see system.py). WAIT waits for the
+    lock: for a run that someone asked for."""
     runlog = Log(os.path.join(cfg.state_dir, 'logs'), 'run')
     for n in names:
         if n not in cfg.jobs:
             raise Fail(f'no job named "{n}"; the jobs are: {", ".join(cfg.jobs)}', 64)
-    selected = ordered([cfg.jobs[n] for n in (names or list(cfg.jobs))])
+        if not cfg.on_this_side(cfg.jobs[n].kind):
+            raise Fail(f'{n} does not run on this side', 64)
+    selected = ordered([cfg.jobs[n] for n in (names or cfg.side_jobs())])
     why = paused(cfg)
-    access = full_disk_access()
+    user = cfg.side == 'user'   # the system side tells of a pause and of the access, for both
+    access = None if user else full_disk_access(cfg.home)
     failed = 0
     started = iso()
-    for job in selected:
+    for i, job in enumerate(selected):
         if why and job.kind != 'health':
             runlog(f'{job.name}: skipped, paused: {why}')
             continue
         lock = Lock(cfg.lock_file)
-        if not lock.acquire(wait=False):
+        if not lock.acquire(wait=wait):
             runlog(f'locked by {lock.holder() or "another process"}; the rest wait for the next run')
             break
         try:
@@ -447,9 +472,9 @@ def run(cfg: Config, names: list, force: bool = False) -> int:
             if not names and st.data.get('last_run') != started:
                 st.data['last_run'] = started   # the start of the last scheduled run: status says when the next starts
                 st.save()
-            if why and not st.data.get('paused_notified'):
+            if why and not user and not st.data.get('paused_notified'):
                 # a notification that did not go out is tried again at the next run
-                if notify(cfg.notify, f'{TITLE}: backups paused', f'Scheduled backups are paused ({why}).', runlog):
+                if notify(cfg, f'{TITLE}: backups paused', f'Scheduled backups are paused ({why}).', runlog):
                     st.data['paused_notified'] = iso()
                     st.save()
             elif not why and st.data.pop('paused_notified', None):
@@ -464,11 +489,23 @@ def run(cfg: Config, names: list, force: bool = False) -> int:
             wait = retry_after(job, st.job(job.name))
             if not force and wait and now() < wait:
                 continue
-            if run_job(cfg, job, st, runlog) == 'failed':
+            if run_job(cfg, job, st, runlog, following(st, selected[i + 1:], force)) == 'failed':
                 failed += 1
         finally:
             lock.release()
     return 1 if failed else 0
+
+
+def following(st: State, jobs_left: list, force: bool) -> tuple:
+    """The names of JOBS_LEFT that this run will also do, as far as it is known now."""
+    t = now()
+    out = []
+    for jb in jobs_left:
+        j = st.data['jobs'].get(jb.name, {})
+        wait = retry_after(jb, j)
+        if force or (is_due(jb, parse_iso(j.get('last_success')), t) and not (wait and t < wait)):
+            out.append(jb.name)
+    return tuple(out)
 
 
 # --- status ---
@@ -608,7 +645,8 @@ SIZE = {'B': 1, 'KB': 1e3, 'MB': 1e6, 'GB': 1e9, 'TB': 1e12}
 
 def read_log(cfg: Config, name: str, tail: int) -> list:
     """The last TAIL bytes of job NAME's log, as (time, text) lines; the first line may be cut, and is dropped."""
-    path = os.path.join(cfg.state_dir, 'logs', f'{name}.log')
+    folder = cfg.state_dir if cfg.on_this_side(cfg.jobs[name].kind if name in cfg.jobs else '') else cfg.public_dir
+    path = os.path.join(folder, 'logs', f'{name}.log')
     try:
         with open(path, 'rb') as f:
             f.seek(0, os.SEEK_END)
@@ -836,7 +874,7 @@ def job_activity(cfg: Config, job: Job, lines: list, t: datetime.datetime) -> tu
         for _, text in lines:
             m = re.match(rf'^{re.escape(job.repository)}: (\d+) of (\d+): (.*)$', text)
             if m and not m.group(3).endswith((': finished by the last run', ': gone')):
-                current = f'now: unit {m.group(1)} of {m.group(2)}, {m.group(3)}'
+                current = f'now: unit {m.group(1)} of {m.group(2)}' + (f', {m.group(3)}' if m.group(3) else '')
         if current:
             out.append(current)
     phase, progress, progress_at, elapsed = '', '', None, ''
@@ -886,7 +924,16 @@ def job_activity(cfg: Config, job: Job, lines: list, t: datetime.datetime) -> tu
 
 def running_lines(cfg: Config, st: State, t: datetime.datetime, flows: list) -> tuple:
     """The lines that say what holds the lock now and what it does, and the name of the job that runs, if a run
-    holds it. A run names its job in running.json; a run from before running.json is read from the jobs' logs."""
+    holds it. A run names its job in running.json; a run from before running.json is read from the jobs' logs. The user's
+    side cannot open the system side's lock: it reads the public record, whose process must still run."""
+    r = system.public_running(cfg) if cfg.side == 'user' else None
+    if r:
+        started = parse_iso(r.get('started'))
+        if r.get('job') not in cfg.jobs:
+            head = f'Running now: {r.get("what", "a command")} (PID {r["pid"]}' + \
+                (f', started {when(started, t)}' if started else '') + ')'
+            return [head, '  the scheduled runs wait until it ends'], ''
+        return job_lines(cfg, cfg.jobs[r['job']], r, t, flows), r['job']
     lock = Lock(cfg.lock_file)
     if lock.acquire(wait=False):
         lock.release()
@@ -910,38 +957,35 @@ def running_lines(cfg: Config, st: State, t: datetime.datetime, flows: list) -> 
     name = r['job'] if r else current_job(cfg, started)
     if name not in cfg.jobs:
         return [f'Running now: a run (PID {pid}), between two jobs'], ''
-    job = cfg.jobs[name]
+    if r is None:
+        # a run from before running.json: what follows it, from its arguments
+        rest = tokens[tokens.index('run') + 1:]
+        names = [x for x in rest if not x.startswith('-') and x in cfg.jobs]
+        selected = ordered([cfg.jobs[n] for n in (names or cfg.side_jobs())])
+        order = [jb.name for jb in selected]
+        later = selected[order.index(name) + 1:] if name in order else []
+        r = {'then': following(st, later, '--force' in rest)}
+    return job_lines(cfg, cfg.jobs[name], r, t, flows), name
+
+
+def job_lines(cfg: Config, job: Job, r: dict, t: datetime.datetime, flows: list) -> list:
+    """The lines on the JOB that runs, from its record R and its log."""
+    name = job.name
     lines_log, _ = job_log(cfg, name)
-    begun = parse_iso(r.get('started')) if r else None
+    begun = parse_iso(r.get('started'))
     if begun is None and lines_log:
-        try:
-            begun = parse_iso(lines_log[0][0])
-        except ValueError:
-            begun = None
+        begun = the_time(lines_log[0][0])
     activity, job_end = job_activity(cfg, job, lines_log, t)
     head = f'Running now: {name}' + (f', started {begun:%H:%M} ({ago(begun, t)})' if begun else '')
     if job_end:
         head += f'; ends {clock(job_end, t)}'
     lines = [head, f'  {job_purpose(cfg, job, flows, t)}']
-    if r and r.get('step') and not any(a.startswith('now:') for a in activity):
+    if r.get('step') and not any(a.startswith('now:') for a in activity):
         activity.insert(0, r['step'])
     lines += [f'  {a}' for a in activity]
-    if 'run' in tokens:
-        rest = tokens[tokens.index('run') + 1:]
-        names = [x for x in rest if not x.startswith('-')]
-        force = '--force' in rest
-        selected = ordered([cfg.jobs[n] for n in (names or list(cfg.jobs)) if n in cfg.jobs])
-        order = [jb.name for jb in selected]
-        later = selected[order.index(name) + 1:] if name in order else []
-        then = []
-        for jb in later:
-            j = st.data['jobs'].get(jb.name, {})
-            wait = retry_after(jb, j)
-            if force or (is_due(jb, parse_iso(j.get('last_success')), t) and not (wait and t < wait)):
-                then.append(jb.name)
-        if then:
-            lines.append('  after it: ' + ', '.join(then))
-    return lines, name
+    if r.get('then'):
+        lines.append('  after it: ' + ', '.join(r['then']))
+    return lines
 
 
 def job_state(cfg: Config, job: Job, j: dict, running: str) -> str:
@@ -955,7 +999,7 @@ def job_state(cfg: Config, job: Job, j: dict, running: str) -> str:
 
 
 def status(cfg: Config) -> str:
-    st = State(cfg)
+    st = view(cfg)
     t = now()
     lines = [f'{TITLE}, {t:%a} {t.day} {t:%b %H:%M}', '']
     why = paused(cfg)
@@ -1055,6 +1099,9 @@ def status(cfg: Config) -> str:
         created = parse_iso(lock.get('created'))
         text = restic.lock_text(lock, when(created, t) if created else '')
         problems.append(('LOCKED', f'{where} {text[len("locked "):]}', detail))
+    if st.data.get('full_disk_access') is False:
+        problems.append(('ACCESS', 'the scheduled backups have no Full Disk Access, and leave out what macOS keeps from them',
+                         ['to give it: "Full Disk Access" in the README of mpereira-backup']))
     problems += failing
     if problems:
         lines += ['', 'Problems']
@@ -1084,8 +1131,13 @@ def eject(cfg: Config, name: str, log: Log) -> int:
         log(f'waiting for the running job to finish: {lock.holder()}')
         lock.acquire(wait=True)
     try:
-        argv = d.eject or (['/usr/bin/sudo', cfg.zpool, 'export', d.pool] if d.kind == 'zfs'
+        sudo = [] if cfg.side == 'system' else [system.SUDO]
+        argv = d.eject or (sudo + [cfg.zpool, 'export', d.pool] if d.kind == 'zfs'
                            else ['/usr/sbin/diskutil', 'eject', d.mount])
+        if cfg.side == 'system':
+            why = system.untrusted(os.path.realpath(argv[0]))
+            if why:
+                raise Fail(f'not safe to run as root: {why}; run the playbook\'s zfs tag', 78)
         log('running: ' + ' '.join(argv))
         rc = subprocess.run(argv).returncode
         if rc != 0 or mounted(d.mount):

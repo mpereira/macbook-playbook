@@ -2,19 +2,27 @@
 
 Commands that change a repository, a drive, or the state wait for the lock, so only one runs at a time, and the
 scheduled run skips while one of them holds it. A pause stops only the scheduled runs: what you start by hand runs.
+
+The installed tool has two sides (see system.py). The commands in SYSTEM_COMMANDS need the repositories, so they run
+themselves again through sudo. The others handle the user's own files and run as the user.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 
-from . import config, dedupe, excludes, jobs, quarantine, restic, transfer, units, verify
+from . import config, dedupe, excludes, jobs, quarantine, restic, system, transfer, units, verify
 from .util import Fail, Lock, Log, iso, parse_iso
 
 EPILOG = """\
-The settings are in ~/.config/mpereira-backup/config.json, or the file that --config or MPEREIRA_BACKUP_CONFIG names.
-The logs are in STATE_DIR/logs (STATE_DIR is "state_dir" in the settings). See the README for each command."""
+An installed tool has its settings in "/Library/Application Support/mpereira-backup/config.json", and commands that need a
+repository ask for sudo. Otherwise they are in ~/.config/mpereira-backup/config.json, or the file that --config or
+MPEREIRA_BACKUP_CONFIG names. See the README for each command."""
+
+SYSTEM_COMMANDS = ('backup', 'restic', 'forget', 'prune', 'check', 'restore-test', 'pause', 'resume', 'adopt')
+ROOT_ONLY = ('scheduled', 'hold', 'check-settings')   # what the launcher, the user's side and the playbook start
 
 
 def parser() -> argparse.ArgumentParser:
@@ -75,6 +83,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument('path')
     s.add_argument('--snapshot', default='', help='this snapshot (an ID or its start) instead of the newest')
     s.add_argument('--into', default='', help='restore into this folder (default STATE_DIR/restore-test/REPOSITORY)')
+
+    s = sub.add_parser('adopt', help='make the folder of a repository on a disk root\'s alone, as the installed tool needs it')
+    s.add_argument('repository')
+
+    sub.add_parser('scheduled', help='what the system launcher starts (root)')
+    sub.add_parser('agent', help='what the user\'s launcher starts: show the notifications, and copy-media when it is due')
+    sub.add_parser('hold', help='keep the lock until the standard input closes (root; purge and ingest use it)')
+    sub.add_parser('check-settings', help='check the settings, and that all they name is root\'s (root)')
 
     sub.add_parser('copy-media', help='copy the new photos and videos to "copy_media.dest" now')
 
@@ -167,10 +183,32 @@ def _locked(cfg: config.Config, log: Log) -> Lock:
     return lock
 
 
-def main(argv: list | None = None) -> int:
-    a = parse(list(sys.argv[1:] if argv is None else argv))
+def main(argv: list | None = None, root: str = '') -> int:
+    """ROOT is the folder of an installed tool; the command that the playbook installs gives it."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    a = parse(argv)
+    side = ''
     try:
-        cfg = config.load(a.config)
+        if root:
+            side = 'system' if os.geteuid() == 0 else 'user'
+            if a.config or 'MPEREIRA_BACKUP_CONFIG' in os.environ:
+                raise Fail('an installed tool has one settings file: leave out --config and MPEREIRA_BACKUP_CONFIG', 64)
+            if side == 'system':
+                os.umask(0o077)
+        elif a.command in ROOT_ONLY + ('agent', 'adopt'):
+            raise Fail(f'{a.command} is for the installed tool', 64)
+        if side == 'user':
+            if a.command in ROOT_ONLY:
+                raise Fail(f'{a.command} is only for root', 77)
+            if a.command in SYSTEM_COMMANDS:
+                if a.command == 'restore-test':   # the folder under the name that it has here
+                    argv[len(argv) - 1 - argv[::-1].index(a.path)] = os.path.abspath(a.path)
+                return system.hand_over(root, argv)
+        cfg = config.load(a.config, root, side)
+        if side == 'system':
+            system.check_trust(cfg)
+            if a.command not in SYSTEM_COMMANDS + ROOT_ONLY + ('run', 'eject'):
+                raise Fail(f'{a.command} works on your own files: run it without sudo', 77)
         return command(cfg, a)
     except Fail as e:
         print(f'mpereira-backup: {e}', file=sys.stderr)
@@ -180,9 +218,58 @@ def main(argv: list | None = None) -> int:
         return 130
 
 
+def run_by_hand(cfg: config.Config, names: list, force: bool) -> int:
+    """run in an installed tool. The jobs of the user's side run here; the others run where the launcher starts them,
+    because only there they have Full Disk Access."""
+    for n in names:
+        if n not in cfg.jobs:
+            raise Fail(f'no job named "{n}"; the jobs are: {", ".join(cfg.jobs)}', 64)
+    mine = [n for n in names if cfg.on_this_side(cfg.jobs[n].kind)]
+    others = [n for n in names if n not in mine]
+    if cfg.side == 'system':
+        if others:
+            raise Fail(f'{others[0]} works on your own files: run it without sudo', 77)
+        return system.submit(cfg, names, force)
+    rc = 0
+    if others or not names:
+        rc = subprocess.run(system.sudo_argv(cfg.root, ['run'] + others + (['--force'] if force else []))).returncode
+    if mine or not names:
+        rc = max(rc, jobs.run(cfg, mine, force, wait=True))
+    return rc
+
+
+def eject(cfg: config.Config, drive: str, log: Log) -> int:
+    """On the user's side: waits for a command of this side that uses a drive, and keeps the next one waiting."""
+    if cfg.side != 'user':
+        return jobs.eject(cfg, drive, log)
+    lock = _locked(cfg, log)
+    try:
+        return subprocess.run(system.sudo_argv(cfg.root, ['eject', drive])).returncode
+    finally:
+        lock.release()
+
+
+def agent(cfg: config.Config) -> int:
+    """The user's side of the schedule. It has no Full Disk Access."""
+    log = Log(os.path.join(cfg.state_dir, 'logs'), 'agent', echo=False)
+    system.show_notices(cfg, log)
+    rc = jobs.run(cfg, [])
+    system.show_notices(cfg, log)
+    return rc
+
+
 def command(cfg: config.Config, a: argparse.Namespace) -> int:
     logs = os.path.join(cfg.state_dir, 'logs')
     c = a.command
+    if c == 'scheduled':
+        return system.scheduled(cfg)
+    if c == 'agent':
+        return agent(cfg)
+    if c == 'check-settings':
+        print('the settings are good')
+        return 0
+    if c == 'run' and cfg.side:
+        return run_by_hand(cfg, a.jobs, a.force)
     if c == 'run':
         return jobs.run(cfg, a.jobs, a.force)
     if c == 'status':
@@ -190,9 +277,13 @@ def command(cfg: config.Config, a: argparse.Namespace) -> int:
         return 0
     if c == 'restic':
         repo = _repo(cfg, a.repository)
-        lock = _locked(cfg, Log(logs, 'restic', echo=True))
-        os.set_inheritable(lock.fd, True)   # restic keeps the flock until it exits
-        restic.exec_restic(cfg, repo, _extra(a.args))
+        args = _extra(a.args)
+        if '--no-lock' not in args:   # with it, restic only reads, and can run beside a backup
+            lock = _locked(cfg, Log(logs, 'restic', echo=True))
+            os.set_inheritable(lock.fd, True)   # restic keeps the flock until it exits
+            if cfg.side == 'system':            # and the process keeps its number
+                system.noted(cfg, f'mpereira-backup restic {repo.name}').__enter__()
+        restic.exec_restic(cfg, repo, args)
         return 0   # not reached
     if c == 'pause':
         jobs.pause(cfg, ' '.join(a.reason))
@@ -205,7 +296,7 @@ def command(cfg: config.Config, a: argparse.Namespace) -> int:
             print(f'still paused by {why}')
         return 0
     if c == 'eject':
-        return jobs.eject(cfg, a.drive, Log(logs, 'eject', echo=True))
+        return eject(cfg, a.drive, Log(logs, 'eject', echo=True))
     if c == 'quarantine' and a.action == 'list':
         print(quarantine.listing(cfg))
         return 0
@@ -238,73 +329,87 @@ def command(cfg: config.Config, a: argparse.Namespace) -> int:
                            Log(logs, 'dedupe', echo=True))
 
     log = Log(logs, c.replace('-', '_') if c != 'backup' else f'backup-{a.repository}', echo=True)
+    if c == 'restore-test' and cfg.side == 'system' and a.into:
+        raise Fail('--into is not for the installed tool: root would write into a folder that others can change', 64)
     lock = _locked(cfg, log)
     try:
-        if c == 'backup':
-            repo = _repo(cfg, a.repository)
-            for s in a.source:
-                if s not in [x.name for x in repo.sources]:
-                    raise Fail(f'{repo.name} has no source named "{s}"', 64)
-            extra = _extra(a.extra)
-            res = units.backup(cfg, repo.name, log, continuing=a.continuing, extra=extra, sources=a.source or None)
-            if not any(x in ('--dry-run', '-n') for x in extra) and res.done:
-                st = jobs.State(cfg)
-                for s in res.done:
-                    st.source(repo.name, s)['last_backup'] = iso()
-                st.save()
-            for s, why in res.skipped.items():
-                log(f'{repo.name}: {s} was not backed up: {why}')
-            return res.rc
-        if c == 'forget':
-            repo = _repo(cfg, a.repository)
-            return restic.run(cfg, repo, restic.forget_args(repo, a.dry_run), log)
-        if c == 'prune':
-            repo = _repo(cfg, a.repository)
-            rc = restic.run(cfg, repo, ['prune'] + repo.prune_args + _extra(a.extra), log)
-            if rc == 0:
-                st = jobs.State(cfg)
-                st.repo(repo.name)['last_prune'] = iso()
-                st.save()
-            return rc
-        if c == 'check':
-            repo = _repo(cfg, a.repository)
-            st = jobs.State(cfg)
-            r = st.repo(repo.name)
-            since = verify.since_arg(a.new_since, r.get('read_new_since')) if a.new_since else None
-            start = iso()
-            rc = restic.run(cfg, repo, ['check'] + _extra(a.extra), log)
-            if rc == 0:
-                r['last_check'] = start
-                st.save()
-            if rc == 0 and since:
-                _, _, bad = verify.read_new(cfg, repo, since, log)
-                if bad:
-                    return 1
-                last = parse_iso(r.get('read_new_since'))
-                if not last or since <= last:   # everything since the last read-back is read now
-                    r['read_new_since'] = start
-                    st.save()
-            return rc
-        if c == 'restore-test':
-            repo = _repo(cfg, a.repository)
-            rc = verify.restore_test(cfg, repo, a.path, a.into or verify.default_into(cfg, repo), a.snapshot, log,
-                                     own_into=not a.into)
-            if rc == 0:
-                st = jobs.State(cfg)
-                st.repo(repo.name).update(last_restore_test=iso(), last_restore_test_path=os.path.abspath(a.path))
-                st.save()
-            return rc
-        if c == 'ingest':
-            return transfer.ingest(cfg, a.source, a.dest, a.then_trash, log)
-        if c == 'copy-media':
-            print(transfer.copy_media(cfg, log))
-            return 0
-        if c == 'quarantine' and a.action == 'release':
-            return quarantine.release(cfg, a.batch, a.paths, log, a.undo)
-        if c == 'quarantine':
-            return quarantine.purge(cfg, a.batch, log, a.dry_run)
-        if c == 'dedupe':
-            return dedupe.apply(cfg, a.batch, a.jobs, a.dry_run, log)
-        raise AssertionError(c)
+        with system.noted(cfg, f'mpereira-backup {c} {getattr(a, "repository", "")}'.rstrip()):
+            return _with_lock(cfg, a, log)
     finally:
         lock.release()
+
+
+def _with_lock(cfg: config.Config, a: argparse.Namespace, log: Log) -> int:
+    c = a.command
+    if c == 'hold':
+        system.serve_hold()
+        return 0
+    if c == 'adopt':
+        print('changed' if system.adopt(cfg, _repo(cfg, a.repository), log) else 'as it must be')
+        return 0
+    if c == 'backup':
+        repo = _repo(cfg, a.repository)
+        for s in a.source:
+            if s not in [x.name for x in repo.sources]:
+                raise Fail(f'{repo.name} has no source named "{s}"', 64)
+        extra = _extra(a.extra)
+        res = units.backup(cfg, repo.name, log, continuing=a.continuing, extra=extra, sources=a.source or None)
+        if not any(x in ('--dry-run', '-n') for x in extra) and res.done:
+            st = jobs.State(cfg)
+            for s in res.done:
+                st.source(repo.name, s)['last_backup'] = iso()
+            st.save()
+        for s, why in res.skipped.items():
+            log(f'{repo.name}: {s} was not backed up: {why}')
+        return res.rc
+    if c == 'forget':
+        repo = _repo(cfg, a.repository)
+        return restic.run(cfg, repo, restic.forget_args(repo, a.dry_run), log)
+    if c == 'prune':
+        repo = _repo(cfg, a.repository)
+        rc = restic.run(cfg, repo, ['prune'] + repo.prune_args + _extra(a.extra), log)
+        if rc == 0:
+            st = jobs.State(cfg)
+            st.repo(repo.name)['last_prune'] = iso()
+            st.save()
+        return rc
+    if c == 'check':
+        repo = _repo(cfg, a.repository)
+        st = jobs.State(cfg)
+        r = st.repo(repo.name)
+        since = verify.since_arg(a.new_since, r.get('read_new_since')) if a.new_since else None
+        start = iso()
+        rc = restic.run(cfg, repo, ['check'] + _extra(a.extra), log)
+        if rc == 0:
+            r['last_check'] = start
+            st.save()
+        if rc == 0 and since:
+            _, _, bad = verify.read_new(cfg, repo, since, log)
+            if bad:
+                return 1
+            last = parse_iso(r.get('read_new_since'))
+            if not last or since <= last:   # everything since the last read-back is read now
+                r['read_new_since'] = start
+                st.save()
+        return rc
+    if c == 'restore-test':
+        repo = _repo(cfg, a.repository)
+        rc = verify.restore_test(cfg, repo, a.path, a.into or verify.default_into(cfg, repo), a.snapshot, log,
+                                 own_into=not a.into)
+        if rc == 0:
+            st = jobs.State(cfg)
+            st.repo(repo.name).update(last_restore_test=iso(), last_restore_test_path=os.path.abspath(a.path))
+            st.save()
+        return rc
+    if c == 'ingest':
+        return transfer.ingest(cfg, a.source, a.dest, a.then_trash, log)
+    if c == 'copy-media':
+        print(transfer.copy_media(cfg, log))
+        return 0
+    if c == 'quarantine' and a.action == 'release':
+        return quarantine.release(cfg, a.batch, a.paths, log, a.undo)
+    if c == 'quarantine':
+        return quarantine.purge(cfg, a.batch, log, a.dry_run)
+    if c == 'dedupe':
+        return dedupe.apply(cfg, a.batch, a.jobs, a.dry_run, log)
+    raise AssertionError(c)

@@ -2,7 +2,8 @@
 # Change it in templates/mpereira-backup.j2 in macbook-playbook, not in place.
 import sys
 
-sys.path.insert(0, {{ mpereira_backup_lib_dir | to_json }})
+ROOT = {{ mpereira_backup_root | to_json }}
+sys.path.insert(0, ROOT + "/lib")
 from mpereira_backup.cli import main  # noqa: E402
 
-sys.exit(main())
+sys.exit(main(root=ROOT))

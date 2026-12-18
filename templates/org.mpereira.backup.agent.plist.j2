@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Change it in templates/org.mpereira.backup.agent.plist.j2 in macbook-playbook, not in place. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.mpereira.backup.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ mpereira_backup_root }}/bin/mpereira-backup-agent</string>
+  </array>
+  <!-- When the backups leave a notification; and for copy-media, at times. -->
+  <key>WatchPaths</key>
+  <array>
+    <string>{{ mpereira_backup_root }}/public/notifications</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>{{ mpereira_backup_agent_interval_seconds }}</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{ home_directory }}/.local/state/mpereira-backup/logs/launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{ home_directory }}/.local/state/mpereira-backup/logs/launchd.log</string>
+</dict>
+</plist>

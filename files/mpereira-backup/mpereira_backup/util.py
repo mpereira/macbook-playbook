@@ -10,15 +10,19 @@ import subprocess
 import sys
 import time
 
+from . import public as public_text
+
 LOG_LIMIT = 10_000_000   # a log over 10 MB is renamed to NAME.log.1 when a command opens it
 
 
 class Fail(Exception):
-    """A failure the command reports in one line and exits with CODE."""
+    """A failure the command reports in one line and exits with CODE. PUBLIC says that the message names no file that the
+    backups read, so `status` and the notifications may show it (see public.py)."""
 
-    def __init__(self, message: str, code: int = 1):
+    def __init__(self, message: str, code: int = 1, public: bool = False):
         super().__init__(message)
         self.code = code
+        self.public = message if public else public_text.HIDDEN
 
 
 def now() -> datetime.datetime:
@@ -39,21 +43,29 @@ def show(p: str) -> str:
 
 
 class Log:
-    """Lines with an ISO 8601 time on the left, in STATE/logs/NAME.log, and on stderr when stderr is a terminal."""
+    """Lines with an ISO 8601 time on the left, in STATE/logs/NAME.log, and on stderr when stderr is a terminal. With a
+    PUBLIC folder, what everyone may read goes to a file there too (see public.py)."""
 
-    def __init__(self, folder: str | None, name: str, echo: bool | None = None):
+    def __init__(self, folder: str | None, name: str, echo: bool | None = None, public: str = ''):
         self.echo = sys.stderr.isatty() if echo is None else echo
-        self.f = None
+        self.f = self.public = None
         if folder:
-            os.makedirs(folder, exist_ok=True)
-            path = os.path.join(folder, name + '.log')
-            try:
-                if os.path.getsize(path) > LOG_LIMIT:
-                    os.replace(path, path + '.1')
-            except FileNotFoundError:
-                pass
-            self.path = path
-            self.f = open(path, 'a', encoding='utf-8', errors='replace')
+            self.path = os.path.join(folder, name + '.log')
+            self.f = self._open(self.path)
+        if public:
+            self.public = self._open(os.path.join(public, name + '.log'))
+            os.fchmod(self.public.fileno(), 0o644)
+            os.chmod(public, 0o755)
+
+    @staticmethod
+    def _open(path: str):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            if os.path.getsize(path) > LOG_LIMIT:
+                os.replace(path, path + '.1')
+        except FileNotFoundError:
+            pass
+        return open(path, 'a', encoding='utf-8', errors='replace')
 
     def __call__(self, *parts: object) -> None:
         line = ' '.join(str(p) for p in parts)
@@ -62,16 +74,22 @@ class Log:
             if self.f:
                 self.f.write(stamped + '\n')
                 self.f.flush()
+            shown = public_text.line(one) if self.public else ''
+            if shown:
+                self.public.write(f'{iso()} {shown}\n')
+                self.public.flush()
             if self.echo or not self.f:
                 print(stamped, file=sys.stderr, flush=True)
 
 
-def write_atomic(path: str, text: str) -> None:
+def write_atomic(path: str, text: str, mode: int | None = None) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f'{path}.tmp{os.getpid()}'
     with open(tmp, 'w', encoding='utf-8', errors='surrogateescape') as f:   # names as their bytes on disk
         f.write(text)
         f.flush()
+        if mode is not None:
+            os.fchmod(f.fileno(), mode)
         os.fsync(f.fileno())
     os.replace(tmp, path)
 
@@ -86,6 +104,11 @@ def read_json(path: str, default):
 
 def write_json(path: str, data) -> None:
     write_atomic(path, json.dumps(data, indent=2, sort_keys=True) + '\n')
+
+
+def write_public(path: str, data) -> None:
+    """For the files of the system side that everyone may read, whatever the umask."""
+    write_atomic(path, json.dumps(data, indent=2, sort_keys=True) + '\n', 0o644)
 
 
 class Lock:
@@ -134,19 +157,35 @@ def running_path(state_dir: str) -> str:
     return os.path.join(state_dir, RUNNING)
 
 
-def note_step(state_dir: str, step: str) -> None:
-    """Says in STATE/running.json what the running job does now, such as "checking offsite", for status. Only the
-    process that wrote the file, the one that holds the lock, changes it."""
-    p = running_path(state_dir)
+def write_running(cfg, record: dict) -> None:
+    """Says in STATE/running.json what job runs and what it does now, such as "checking offsite", for status. The
+    system side's copy in public/ has "public_step" for "step": a step can name a folder that the backup reads."""
+    write_json(running_path(cfg.state_dir), record)
+    if cfg.side == 'system':
+        shown = {k: v for k, v in record.items() if k not in ('public_step', 'log')}
+        shown['step'] = record.get('public_step', '')
+        write_public(running_path(cfg.public_dir), shown)
+
+
+def clear_running(cfg) -> None:
+    for folder in [cfg.state_dir] + ([cfg.public_dir] if cfg.side == 'system' else []):
+        try:
+            os.remove(running_path(folder))
+        except FileNotFoundError:
+            pass
+
+
+def note_step(cfg, step: str, public: str | None = None) -> None:
+    """Sets what the running job does now. Only the process that wrote the record, the one that holds the lock, changes
+    it. PUBLIC is the text for everyone, if STEP names a folder that the backup reads."""
     try:
-        r = read_json(p, None)
+        r = read_json(running_path(cfg.state_dir), None)
     except ValueError:
         return
     if not isinstance(r, dict) or r.get('pid') != os.getpid():
         return
-    r['step'] = step
-    r['step_started'] = iso()
-    write_json(p, r)
+    r.update(step=step, public_step=step if public is None else public, step_started=iso())
+    write_running(cfg, r)
 
 
 def mounted(mount: str) -> bool:
@@ -194,15 +233,15 @@ def locked(path: str) -> bool:
 
 
 # Folders that macOS lets a program read only with Full Disk Access. The first that exists tells whether this one has it.
-FULL_DISK_ACCESS_PROBES = ['~/Library/Safari', '~/Library/Mail', '~/Library/Messages']
+FULL_DISK_ACCESS_PROBES = ['Library/Safari', 'Library/Mail', 'Library/Messages']
 
 
-def full_disk_access() -> bool | None:
-    """Whether this process has Full Disk Access; None if it cannot tell (not macOS, or none of the folders exists)."""
+def full_disk_access(home: str) -> bool | None:
+    """Whether this process has Full Disk Access, tried on the folders in HOME; None if it cannot tell (not macOS, or none of the folders exists)."""
     if sys.platform != 'darwin':
         return None
     for p in FULL_DISK_ACCESS_PROBES:
-        p = os.path.expanduser(p)
+        p = os.path.join(home, p)
         if os.path.isdir(p):
             try:
                 os.listdir(p)
@@ -212,7 +251,22 @@ def full_disk_access() -> bool | None:
     return None
 
 
-def notify(command: list[str], title: str, message: str, log: Log | None = None) -> bool:
+def notify(cfg, title: str, message: str, log: Log | None = None) -> bool:
+    """Sends a notification. The system side leaves it for the user's agent: a program that it started would have its
+    Full Disk Access."""
+    if cfg.side == 'system':
+        from . import system
+        try:
+            system.put_notice(cfg, title, message)
+            return True
+        except OSError as e:
+            if log:
+                log(f'notification failed ({e}): {title}: {message}')
+            return False
+    return run_notifier(cfg.notify, title, message, log)
+
+
+def run_notifier(command: list[str], title: str, message: str, log: Log | None = None) -> bool:
     """Runs the notification command with {title} and {message} filled in, and says whether it went out. A notification
     that fails is logged, and never fails the command. With no command, nothing goes out and nothing is to retry: True."""
     if not command:

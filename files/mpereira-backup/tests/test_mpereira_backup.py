@@ -643,7 +643,7 @@ class LockAndStatusTests(Base):
         step_end = (t + datetime.timedelta(minutes=30)).strftime('%H:%M')
         job_end = (t + datetime.timedelta(minutes=80)).strftime('%H:%M')   # 50 left of mac (by last week), 30 of other
         self.assertIn(f'this step ends ~{step_end} (in 30 min)', out)
-        self.assertIn(f'; ends ~{job_end} (in 1 h 20 min)', out)
+        self.assertRegex(out, rf'; ends (tomorrow )?~{job_end} \(in 1 h 20 min\)')
 
     def test_a_backup_uses_restics_eta_and_its_usual_time(self):
         cfg = self.cfg()
