@@ -247,11 +247,11 @@ def snapshots(cfg: Config, repo: Repository) -> list:
     return json.loads(capture(cfg, repo, ['--no-lock', 'snapshots', '--json']) or '[]')
 
 
-# The options of restic that take a file or a folder of this Mac, and those whose value comes from the settings.
+# The options of restic that take a file or a folder of this Mac, and those that name a repository or how to open it.
 PATH_OPTIONS = ('--target', '--files-from', '--files-from-verbatim', '--files-from-raw', '--exclude-file',
-                '--iexclude-file', '--include-file', '--iinclude-file', '--new-password-file', '--from-password-file',
-                '--from-repository-file', '--cacert', '--tls-client-cert')
-OUR_OPTIONS = re.compile(r'--(repo|repository-file|password-file|password-command|cache-dir)(=|$)|-[rp]')
+                '--iexclude-file', '--include-file', '--iinclude-file', '--new-password-file', '--cacert',
+                '--tls-client-cert')
+OUR_OPTIONS = re.compile(r'--(repo|repository-file|password-file|password-command|cache-dir|from-.*)(=|$)|-[rp]', re.S)
 TARGET = re.compile(r'(-[vqhlcnmxd]*t)=?(.*)', re.S)        # -t FOLDER, -tFOLDER, -vt FOLDER
 BEFORE_COMMAND = ('--no-lock', '--json', '-v', '--verbose', '-q', '--quiet')
 
@@ -279,7 +279,7 @@ def absolute(args: list) -> list:
             out += [a] + rest
             break
         if OUR_OPTIONS.match(a):
-            raise Fail(f'{a}: that comes from the settings', 64)
+            raise Fail(f'{a}: the repository and its password come from the settings', 64)
         if short and short.group(2):
             out.append(short.group(1) + path(short.group(2)))
         elif option in PATH_OPTIONS and eq:
@@ -291,11 +291,9 @@ def absolute(args: list) -> list:
         else:
             out.append(a)
     if name == 'mount' and not {'-h', '--help'} & set(out):
-        # the folder comes last, or right after "mount"; elsewhere it looks like the value of an option
-        at = len(out) - 1 if len(out) > n + 1 and not out[-1].startswith('-') else n + 1
-        if at >= len(out) or out[at].startswith('-'):
-            raise Fail('give the folder to mount on as the last argument', 64)
-        out[at] = path(out[at])
+        if len(out) == n + 1 or out[n + 1].startswith('-'):   # later, it looks like the value of an option
+            raise Fail('give the folder right after "mount", then the options', 64)
+        out[n + 1] = path(out[n + 1])
     return out
 
 

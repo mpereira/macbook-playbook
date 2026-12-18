@@ -479,7 +479,8 @@ def scheduled(cfg) -> int:
                 done = {}
                 rc = jobs.run(cfg, names, bool(r.get('force')), wait=True, outcomes=done)
                 lines = []
-                rc = max(rc, tell(done, names, lines.append))
+                skipped = tell(done, names, lines.append)
+                rc = rc or skipped   # a failure counts more than a skip
             except Fail as e:
                 rc, lines = e.code, [str(e)]
             write_json(base + '.result', {'rc': rc, 'lines': lines})

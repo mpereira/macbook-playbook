@@ -337,6 +337,7 @@ class RepositoryTests(Installed):
         self.assertEqual(self.by_hand(['mount', 'm'])[0][-1], f'{home}/m')
 
     def test_the_paths_of_restic_by_hand(self):
+        self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.home)
         h = os.path.realpath(self.home)
         for args, want in (
@@ -346,12 +347,13 @@ class RepositoryTests(Installed):
                 (['restore', 'latest', '-Hpluto', '--target=/x'], ['restore', 'latest', '-Hpluto', '--target=/x']),
                 (['key', 'passwd', '--new-password-file', 'p'], ['key', 'passwd', '--new-password-file', f'{h}/p']),
                 (['mount', 'm', '--allow-other'], ['mount', f'{h}/m', '--allow-other']),
-                (['mount', '--allow-other', 'm'], ['mount', '--allow-other', f'{h}/m']),
+                (['mount', 'm', '--host', 'pluto'], ['mount', f'{h}/m', '--host', 'pluto']),
                 (['--no-lock', 'ls', 'latest', 'a/b'], ['--no-lock', 'ls', 'latest', 'a/b']),
                 (['--help'], ['--help'])):
             self.assertEqual(restic.absolute(args), want)
         for args in (['restore', 'latest', '--target='], ['restore', 'latest', '--target', ''], ['restore', '-t', ''],
-                     ['restore', 'latest', '--target'], ['mount'], ['mount', ''], ['mount', '--host', 'h', '--allow-other'],
+                     ['restore', 'latest', '--target'], ['mount'], ['mount', ''], ['mount', '--host', 'h', 'm'],
+                     ['init', '--copy-chunker-params', '--from-repo', '../x'], ['init', '--from-repo=../x'],
                      ['--limit-download', '5', 'restore'], ['backup', 'x'], ['snapshots', '-r', '/x'], ['snapshots', '-p/x'],
                      ['snapshots', '--cache-dir=x'], ['copy', '--from-repo', 'x']):
             with self.assertRaises(Fail, msg=args):
@@ -371,6 +373,7 @@ class RepositoryTests(Installed):
 
         def start() -> str:
             p = subprocess.run([os.path.join(self.root, 'bin/entry'), '--help'], text=True, capture_output=True)
+            self.assertEqual(p.returncode, 78 if p.stderr else 0)
             return p.stderr
 
         for p in (module, os.path.join(self.root, 'lib')):
@@ -768,6 +771,21 @@ class RequestTests(Installed):
         jobs.resume(self.side('system'))
         rc, said = self.submit(['mac'], self.daemon, force=False)
         self.assertEqual((rc, said[-1]), (0, 'mac: not due: --force runs it now'))
+
+    def test_a_failure_counts_more_than_a_skip(self):
+        def skip(*a):
+            raise jobs.Skip('away')
+
+        with mock.patch.dict(jobs.KINDS, {'backup': mock.Mock(side_effect=Fail('bad')), 'health': skip}):
+            self.assertEqual(self.submit(['mac', 'health'], self.daemon)[0], 1)
+            self.assertEqual(self.submit(['health'], self.daemon)[0], 75)
+        for system_rc, own, want in ((1, 'skipped', 1), (75, 'failed', 1), (0, 'skipped', 75), (75, 'ok', 75), (0, 'ok', 0)):
+            def run(cfg, names, *a, outcomes, **k):
+                outcomes['copy-media'] = (own, '')
+                return int(own == 'failed')
+            with mock.patch.object(jobs, 'run', run), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(cli.subprocess, 'run', return_value=mock.Mock(returncode=system_rc)):
+                self.assertEqual(cli.run_by_hand(self.side('user'), ['mac', 'copy-media'], True), want)
 
     def test_each_job_waits_for_the_lock(self):
         waits = []
