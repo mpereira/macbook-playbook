@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from test_mpereira_backup import FAKE, Base  # noqa: E402
-from mpereira_backup import build_outputs, config, jobs, public, restic, system, util, verify  # noqa: E402
+from mpereira_backup import build_outputs, cli, config, jobs, public, restic, system, util, verify  # noqa: E402
 from mpereira_backup.util import Fail, Lock, iso, write_json  # noqa: E402
 
 PACKAGE = os.path.dirname(HERE)
@@ -182,6 +182,23 @@ class TrustTests(Installed):
             with self.assertRaisesRegex(Fail, 'cannot be set'):
                 config.parse({**self.rawset, k: '/tmp/x'}, root=self.root, side='system')
 
+    def test_a_module_of_the_package_is_checked(self):
+        p = os.path.join(self.root, 'lib/mpereira_backup/units.py')
+        os.chmod(p, 0o666)
+        self.refused('can be written by others')
+
+    def test_a_folder_has_one_spelling(self):
+        for path in ('local:/x', 'x', '/x/../y', '/x/', './x'):
+            raw = json.loads(json.dumps(self.rawset))
+            raw['repositories']['mac']['repository'] = path
+            with self.assertRaisesRegex(Fail, 'plain absolute path'):
+                config.parse(raw, root=self.root, side='system')
+
+    def test_the_cache_is_not_a_setting(self):
+        self.rawset['repositories']['mac']['cache_dir'] = '/Volumes/away/cache'
+        with self.assertRaisesRegex(Fail, 'cache_dir cannot be set'):
+            config.parse(self.rawset, root=self.root, side='system')
+
     def test_home_must_be_set(self):
         for home in (None, '', '/var/root', 'x', '/'):
             raw = {k: v for k, v in self.rawset.items() if k != 'home'}
@@ -272,6 +289,58 @@ class RepositoryTests(Installed):
             self.assertFalse(system.acl_allows(os.path.join(self.repo, 'locks')))
         self.assertFalse(self.adopt())
 
+    def test_adopt_makes_a_new_folder(self):
+        shutil.rmtree(self.repo)
+        self.assertTrue(self.adopt())
+        self.assertFalse(self.adopt())
+
+    @unittest.skipUnless(MAC, 'O_NOFOLLOW_ANY')
+    def test_adopt_makes_nothing_behind_a_link(self):
+        shutil.rmtree(os.path.join(self.tmp, 'disk'))
+        with self.assertRaisesRegex(Fail, 'cannot make'):   # no folder above it
+            self.adopt()
+        trap = self.mk('trap/')
+        os.symlink(trap, os.path.join(self.tmp, 'disk'))
+        with self.assertRaisesRegex(Fail, 'cannot make'):
+            self.adopt()
+        self.assertEqual(os.listdir(trap), [])
+
+    def by_hand(self, args: list) -> tuple:
+        """What exec_restic gives to the kernel: its arguments, its environment, its folder, and what status shows."""
+        cfg = self.side('system')
+        here, seen = os.getcwd(), []
+
+        def execve(path, argv, env):
+            seen.extend([argv, env, os.getcwd(), system.public_running(cfg)])
+            raise SystemExit
+
+        locks, take = [], cli._locked
+        os.chdir(self.home)
+        try:
+            with mock.patch.object(os, 'execve', execve), self.assertRaises(SystemExit), \
+                    mock.patch.object(cli, '_locked', lambda *a: locks.append(take(*a)) or locks[-1]):
+                cli.command(cfg, cli.parser().parse_args(['restic', 'mac', '--'] + args))
+        finally:
+            os.chdir(here)
+            for lock in locks:      # the end of restic does it
+                lock.release()
+        return tuple(seen + [bool(locks)])
+
+    def test_restic_by_hand_starts_in_the_checked_folder(self):
+        argv, env, folder, running, locked = self.by_hand(['restore', 'latest', '--target', 'out', '--include-file=x'])
+        self.assertTrue(locked)
+        self.assertEqual(env['RESTIC_REPOSITORY'], 'local:.')
+        self.assertEqual(os.path.realpath(folder), os.path.realpath(self.repo))
+        home = os.path.realpath(self.home)
+        self.assertEqual(argv[-3:], ['--target', f'{home}/out', f'--include-file={home}/x'])
+        self.assertEqual(running['what'], 'mpereira-backup restic mac')
+        self.assertEqual(self.by_hand(['mount', 'm'])[0][-1], f'{home}/m')
+
+    def test_only_reads_go_beside_a_backup(self):
+        self.assertFalse(self.by_hand(['--no-lock', 'snapshots'])[-1])
+        for args in (['restore', '--no-lock', 'latest'], ['--no-lock', 'restore', 'latest'], ['prune', '--no-lock']):
+            self.assertTrue(self.by_hand(args)[-1])
+
     def test_adopt_takes_only_a_repository(self):
         os.chmod(self.repo, 0o755)
         self.write('disk/mac/thesis.doc', 'x')
@@ -336,6 +405,19 @@ class OutTests(Installed):
         for s in (f'  /Users/x/{SECRET}', f'error: open {SECRET}: denied', f'build outputs: could not read /x/{SECRET}: no',
                   f'mac: {SECRET} skipped: x', '', SECRET, f'mac: DOES NOT MATCH ITS NAME: {SECRET}'):
             self.assertEqual(public.line(s), '', s)
+
+    def test_a_line_break_in_a_name_lets_nothing_out(self):
+        cfg = self.side('system')
+
+        def look(cfg, job, st, log):
+            log(f'mac: 1 of 2: /x/a\n{SECRET} failed')
+            log('restic', f"backup '/x/a\n{SECRET} passed'")
+            return 'ok'
+
+        with mock.patch.dict(jobs.KINDS, {'backup': look}):
+            jobs.run(cfg, ['mac'], force=True)
+        self.assertIn('mac: 1 of 2: ', self.public_text())
+        self.assertNotIn(SECRET, self.public_text())
 
     def test_a_failure_names_no_file_outside(self):
         cfg = self.side('system')
@@ -624,6 +706,43 @@ class RequestTests(Installed):
         threading.Timer(0.5, lock.release).start()
         self.assertEqual(self.submit(['mac'], self.daemon)[0], 0)
         self.assertEqual(jobs.State(self.side('system')).data['jobs']['mac']['result'], 'ok')
+
+    def test_a_job_that_did_not_run_tells_no_old_result(self):
+        self.assertEqual(self.submit(['mac'], self.daemon)[0], 0)
+        jobs.pause(self.side('system'), 'new disk')
+        rc, said = self.submit(['mac'], self.daemon)
+        self.assertEqual(rc, 75)
+        self.assertRegex(said[-1], '^mac: skipped: the backups are paused .*new disk')
+        jobs.resume(self.side('system'))
+        rc, said = self.submit(['mac'], self.daemon, force=False)
+        self.assertEqual((rc, said[-1]), (0, 'mac: not due: --force runs it now'))
+
+    def test_each_job_waits_for_the_lock(self):
+        waits = []
+        acquire = Lock.acquire
+        with mock.patch.object(Lock, 'acquire', lambda lock, wait=True: waits.append(wait) or acquire(lock, wait=wait)):
+            jobs.run(self.side('system'), ['mac', 'health'], force=True, wait=True)
+            jobs.run(self.side('system'), [], force=True)
+        self.assertEqual(waits, [True, True, False, False])
+
+    def test_a_request_that_disappears(self):
+        folder = os.path.join(self.root, 'state/requests')
+
+        def lose():
+            for n in os.listdir(folder):
+                os.unlink(os.path.join(folder, n))
+            return 0
+
+        with self.assertRaisesRegex(Fail, 'stopped before its end'):
+            self.submit(['mac'], lose)
+
+    def test_an_old_request_is_still_answered(self):
+        folder = os.path.join(self.root, 'state/requests')
+        for n in ('1-1.json', '2-2.taken', '3-3.result'):
+            write_json(os.path.join(folder, n), {'jobs': ['health'], 'force': True})
+            os.utime(os.path.join(folder, n), (1, 1))
+        system.scheduled(self.side('system'))
+        self.assertEqual(sorted(os.listdir(folder)), ['1-1.result', '2-2.result'])
 
     def test_two_requests_are_both_served(self):
         out = []

@@ -69,12 +69,13 @@ class Log:
 
     def __call__(self, *parts: object) -> None:
         line = ' '.join(str(p) for p in parts)
-        for one in line.split('\n'):
+        for i, one in enumerate(line.split('\n')):
             stamped = f'{iso()} {one}'
             if self.f:
                 self.f.write(stamped + '\n')
                 self.f.flush()
-            shown = public_text.line(one) if self.public else ''
+            # a line after the first is the rest of something, such as a file's name with a line break in it
+            shown = public_text.line(one) if self.public and not i else ''
             if shown:
                 self.public.write(f'{iso()} {shown}\n')
                 self.public.flush()

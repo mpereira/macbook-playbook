@@ -443,10 +443,12 @@ def ordered(selected: list) -> list:
     return sorted(selected, key=lambda job: KIND_ORDER.get(job.kind, len(KIND_ORDER)))
 
 
-def run(cfg: Config, names: list, force: bool = False, wait: bool = False) -> int:
+def run(cfg: Config, names: list, force: bool = False, wait: bool = False, outcomes: dict | None = None) -> int:
     """What launchd starts. Runs the jobs in NAMES (all if empty) that are due, or all of them with FORCE.
     Exit 0 unless a job failed (1). In an installed tool, only the jobs of this side (see system.py). WAIT waits for the
-    lock: for a run that someone asked for."""
+    lock: for a run that someone asked for. OUTCOMES, if given, gets (result, text) for each job selected: "ok", "failed",
+    "skipped", or "not due", of this run and no earlier one."""
+    outcomes = {} if outcomes is None else outcomes
     runlog = Log(os.path.join(cfg.state_dir, 'logs'), 'run')
     for n in names:
         if n not in cfg.jobs:
@@ -462,10 +464,14 @@ def run(cfg: Config, names: list, force: bool = False, wait: bool = False) -> in
     for i, job in enumerate(selected):
         if why and job.kind != 'health':
             runlog(f'{job.name}: skipped, paused: {why}')
+            outcomes[job.name] = ('skipped', f'the backups are paused ({why})')
             continue
         lock = Lock(cfg.lock_file)
         if not lock.acquire(wait=wait):
             runlog(f'locked by {lock.holder() or "another process"}; the rest wait for the next run')
+            for jb in selected[i:]:
+                if not (why and jb.kind != 'health'):
+                    outcomes[jb.name] = ('skipped', 'another command or job has the lock')
             break
         try:
             st = State(cfg)
@@ -484,12 +490,14 @@ def run(cfg: Config, names: list, force: bool = False, wait: bool = False) -> in
                 st.data['full_disk_access'] = access
                 st.save()
             last = parse_iso(st.job(job.name).get('last_success'))
-            if not force and not is_due(job, last, now()):
+            retry = retry_after(job, st.job(job.name))
+            if not force and (not is_due(job, last, now()) or retry and now() < retry):
+                outcomes[job.name] = ('not due', '--force runs it now')
                 continue
-            wait = retry_after(job, st.job(job.name))
-            if not force and wait and now() < wait:
-                continue
-            if run_job(cfg, job, st, runlog, following(st, selected[i + 1:], force)) == 'failed':
+            result = run_job(cfg, job, st, runlog, following(st, selected[i + 1:], force))
+            j = st.job(job.name)
+            outcomes[job.name] = (result, j.get('skip_reason' if result == 'skipped' else 'message', ''))
+            if result == 'failed':
                 failed += 1
         finally:
             lock.release()
@@ -1112,8 +1120,6 @@ def status(cfg: Config) -> str:
     drives = ' · '.join(f'{d.name} {"mounted" if mounted(d.mount) else "not mounted"}' for d in cfg.drives.values())
     if drives:
         lines += ['', f'Drives: {drives}']
-    if st.data.get('full_disk_access') is False:
-        lines.append('The scheduled runs do not have Full Disk Access (see the README).')
     return '\n'.join(lines)
 
 

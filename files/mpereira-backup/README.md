@@ -114,8 +114,8 @@ mpereira_backup_secret_files:
   - {path: "{{ mpereira_backup_root }}/secrets/mac.password", content: "{{ vault_mac_restic_password }}"}
 ```
 
-A new repository must exist before its first backup: `mpereira-backup restic mac init`. For a repository on a drive, make
-its empty folder first, and give it to root: `sudo install -d -m 0700 -o root -g wheel FOLDER`.
+A new repository must exist before its first backup: `mpereira-backup restic mac init`. For a repository on a drive, run
+`mpereira-backup adopt mac` first, which makes its folder.
 
 ### Repositories on drives
 
@@ -127,8 +127,8 @@ or from another Mac. The playbook runs it for each repository whose drive is mou
 yourself: until then each backup to it fails and names the command.
 
 On macOS an external disk ignores who owns a file unless told otherwise, and the tool then refuses a repository on it.
-Turn the owners on once, with the disk mounted: `sudo diskutil enableOwnership /Volumes/portable`. A ZFS pool always keeps
-them.
+`adopt` turns the owners on, for the whole disk. Other files on it, made while it ignored the owners, can then belong to
+nobody (`_unknown`): give a folder back to yourself with `sudo chown -R $(id -u) FOLDER`. A ZFS pool always keeps owners.
 
 ## Full Disk Access
 
@@ -218,11 +218,10 @@ path that starts with `~/` is in `home`.
 
 | Setting | Default | What it is |
 |---|---|---|
-| `repository` | (needed) | restic's repository: a folder, or `s3:`, `b2:`, `sftp:`, `rest:`, `rclone:` |
+| `repository` | (needed) | restic's repository: the absolute path of a folder, or `s3:`, `b2:`, `sftp:`, `rest:`, `rclone:` |
 | `password_file` | (needed) | the file with the repository's password |
 | `env_file` | none | `KEY=VALUE` lines for restic, such as the B2 or S3 keys. It is read, never run as a script |
 | `drive` | none | the drive the repository is on. While it is away, the repository's jobs are skipped |
-| `cache_dir` | none with `drive`, else `ROOT/cache` | restic's cache. A repository on a drive needs none: restic reads the drive about as fast. A cache on a drive that is away is not used |
 | `min_free_bytes` | `0` | a backup to a folder stops before a snapshot when the folder's drive has less free space |
 | `max_added_bytes` | `0` | a backup that adds more than this to the repository (before compression) passes with a warning and a notification. Most often a new cache or build folder that no exclude covers yet (0: no limit) |
 | `sources` | `[]` | what it backs up: [Sources](#sources) |

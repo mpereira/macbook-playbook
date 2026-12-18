@@ -22,6 +22,7 @@ repository ask for sudo. Otherwise they are in ~/.config/mpereira-backup/config.
 MPEREIRA_BACKUP_CONFIG names. See the README for each command."""
 
 SYSTEM_COMMANDS = ('backup', 'restic', 'forget', 'prune', 'check', 'restore-test', 'pause', 'resume', 'adopt')
+READS = ('snapshots', 'ls', 'dump')   # with --no-lock before it: can run beside a backup
 ROOT_ONLY = ('scheduled', 'hold', 'check-settings')   # what the launcher, the user's side and the playbook start
 
 
@@ -278,12 +279,12 @@ def command(cfg: config.Config, a: argparse.Namespace) -> int:
     if c == 'restic':
         repo = _repo(cfg, a.repository)
         args = _extra(a.args)
-        if '--no-lock' not in args:   # with it, restic only reads, and can run beside a backup
-            lock = _locked(cfg, Log(logs, 'restic', echo=True))
-            os.set_inheritable(lock.fd, True)   # restic keeps the flock until it exits
-            if cfg.side == 'system':            # and the process keeps its number
-                system.noted(cfg, f'mpereira-backup restic {repo.name}').__enter__()
-        restic.exec_restic(cfg, repo, args)
+        if args[:1] == ['--no-lock'] and args[1:2] and args[1] in READS:   # what the user's side reads, also in a hold
+            restic.exec_restic(cfg, repo, args)
+        lock = _locked(cfg, Log(logs, 'restic', echo=True))
+        os.set_inheritable(lock.fd, True)   # restic keeps the flock until it exits
+        with system.noted(cfg, f'mpereira-backup restic {repo.name}'):   # and the process keeps its number
+            restic.exec_restic(cfg, repo, args)
         return 0   # not reached
     if c == 'pause':
         jobs.pause(cfg, ' '.join(a.reason))

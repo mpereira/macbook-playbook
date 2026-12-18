@@ -234,6 +234,7 @@ def load(path: str | None = None, root: str = '', side: str = '') -> Config:
 
 # In an installed tool these follow from its folder, so that no setting can point root at a file that is not root's.
 NOT_INSTALLED = ('state_dir', 'lock_file', 'restic', 'path')
+REMOTE = re.compile(r'(s3|b2|sftp|rest|rclone|azure|gs|swift):')
 
 
 def parse(raw: dict, path: str = '<settings>', root: str = '', side: str = '') -> Config:
@@ -406,7 +407,13 @@ def parse(raw: dict, path: str = '<settings>', root: str = '', side: str = '') -
         own = side == 'system'
         state_dir = os.path.join(root, 'state') if own else os.path.join(home, '.local/state/mpereira-backup')
         for r in repos.values():
-            if not r.cache_dir and not r.drive:
+            if r.cache_dir:
+                raise Fail(f'{path}: repositories.{r.name}.cache_dir cannot be set in an installed tool', 78)
+            # One spelling for a folder, so that each one is checked before its use (system.open_repo)
+            if not REMOTE.match(r.repository) and os.path.normpath(r.repository) != r.repository or \
+                    not REMOTE.match(r.repository) and not r.repository.startswith('/'):
+                raise Fail(f'{path}: repositories.{r.name}.repository: a folder must be a plain absolute path', 78)
+            if not r.drive:
                 r.cache_dir = os.path.join(root, 'cache')
         raw = {**raw, 'state_dir': state_dir, 'restic': os.path.join(root, 'bin/restic'),
                'path': '/usr/bin:/bin:/usr/sbin:/sbin'}

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import glob
 import os
 import re
 import stat
@@ -98,6 +99,7 @@ def untrusted(path: str, secret: bool = False) -> str:
 def check_trust(cfg) -> None:
     """Fails unless everything that the system side runs or believes belongs to root."""
     plain = [cfg.path, cfg.restic, cfg.public_dir, os.path.dirname(os.path.abspath(__file__))]
+    plain += sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), '**/*'), recursive=True))
     secret = [cfg.state_dir]
     for r in cfg.repositories.values():
         secret += [r.password_file] + ([r.env_file] if r.env_file else []) + ([r.cache_dir] if r.cache_dir else [])
@@ -192,12 +194,21 @@ def adopt(cfg, repo, log: Log) -> bool:
         raise Fail(f'{repo.name} is not on a disk', 64)
     if repo.drive and not mounted(cfg.drives[repo.drive].mount):
         raise Fail(f'{cfg.drives[repo.drive].mount} is not mounted', 69)
+    made = False
     if not os.path.lexists(path):
-        os.mkdir(path, 0o700)
+        try:
+            above = _open_folder(os.path.dirname(path))
+            try:
+                os.mkdir(os.path.basename(path), 0o700, dir_fd=above)
+            finally:
+                os.close(above)
+        except OSError as e:
+            raise Fail(f'{repo.name}: cannot make {path}: {e.strerror} (a link in the path is refused)', 66)
+        made = True
     try:
         os.close(open_repo(cfg, repo))
-        log(f'{repo.name}: {path} is root\'s alone already')
-        return False
+        log(f'{repo.name}: {path} is root\'s alone{"" if made else " already"}')
+        return made
     except Fail as e:
         log(f'{repo.name}: {str(e).split("; run:")[0]}')
     try:
@@ -414,7 +425,8 @@ def submit(cfg, names: list, force: bool, start=None, sleep=time.sleep, say=prin
                 if t > patience and _gone(asked):
                     raise Fail(f'{cfg.label} started no run within {PATIENCE} seconds; look in '
                                f'{cfg.state_dir}/logs/launchd.log (with sudo)', 69)
-            elif os.path.exists(taken) and not _active(cfg) and not os.path.exists(result):
+            elif not os.path.exists(result) and not (os.path.exists(taken) and _active(cfg)) \
+                    and not os.path.exists(result):   # it can come between the first two looks
                 _gone(taken)
                 raise Fail('the run stopped before its end; see the log', 70)
             sleep(1)
@@ -433,7 +445,11 @@ def scheduled(cfg) -> int:
     write_json(os.path.join(cfg.state_dir, 'scheduled.json'), {'pid': os.getpid(), 'started': iso()})
     for n in os.listdir(folder):
         p = os.path.join(folder, n)
-        if time.time() - os.lstat(p).st_mtime > 86400:
+        try:
+            old = time.time() - os.lstat(p).st_mtime > 86400
+        except FileNotFoundError:
+            continue
+        if n.endswith('.result') and old:   # the one who asked is gone
             _gone(p)
         elif n.endswith('.taken'):   # the run that took it stopped before its end
             write_json(p[:-len('.taken')] + '.result',
@@ -452,10 +468,11 @@ def scheduled(cfg) -> int:
             try:
                 r = read_json(base + '.taken', {})
                 names = r.get('jobs') or []
-                rc = jobs.run(cfg, names, bool(r.get('force')), wait=True)
-                st = jobs.State(cfg).data['jobs']
-                lines = [f'{j}: {st.get(j, {}).get("result", "not run")}: {st.get(j, {}).get("message", "")}'
-                         for j in names]
+                done = {}
+                rc = jobs.run(cfg, names, bool(r.get('force')), wait=True, outcomes=done)
+                lines = [f'{j}: {result}: {text}' for j, (result, text) in done.items() if names or result != 'not due']
+                if rc == 0 and any(done[j][0] == 'skipped' for j in names):
+                    rc = 75
             except Fail as e:
                 rc, lines = e.code, [str(e)]
             write_json(base + '.result', {'rc': rc, 'lines': lines})

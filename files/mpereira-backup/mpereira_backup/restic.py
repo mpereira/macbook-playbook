@@ -247,13 +247,40 @@ def snapshots(cfg: Config, repo: Repository) -> list:
     return json.loads(capture(cfg, repo, ['--no-lock', 'snapshots', '--json']) or '[]')
 
 
+PATH_OPTIONS = ('--target', '-t', '--files-from', '--files-from-verbatim', '--files-from-raw', '--exclude-file',
+                '--iexclude-file', '--include-file', '--iinclude-file')
+
+
+def absolute(args: list) -> list:
+    """restic's ARGS with the paths of this Mac made absolute: the options that take one, and the folder of a mount."""
+    command = next((a for a in args if not a.startswith('-')), '')
+    if command == 'backup':
+        raise Fail('back up with: mpereira-backup backup', 64)
+    out, after = [], ''
+    for i, a in enumerate(args):
+        option, eq, value = a.partition('=')
+        if after in PATH_OPTIONS:
+            a = os.path.abspath(a)
+        elif eq and option in PATH_OPTIONS:
+            a = f'{option}={os.path.abspath(value)}'
+        elif command == 'mount' and i == len(args) - 1 and a != command and not a.startswith('-'):
+            a = os.path.abspath(a)
+        after = '' if after in PATH_OPTIONS else a
+        out.append(a)
+    return out
+
+
 def exec_restic(cfg: Config, repo: Repository, args: list) -> None:
-    """Replaces this process with restic, for commands by hand: restore, ls, find, mount. It stays in the caller's folder,
-    so that "--target ./out" means what it says."""
+    """Replaces this process with restic, for commands by hand: restore, ls, find, mount. On the system side it starts
+    inside the repository's checked folder, as in start(), so the paths in ARGS become absolute first."""
     check_ready(cfg, repo)
-    if cfg.side == 'system' and repo.repository.startswith('/'):
-        os.close(system.open_repo(cfg, repo))
     env = environment(cfg, repo)
+    if cfg.side == 'system' and repo.repository.startswith('/'):
+        args = absolute(args)
+        folder = system.open_repo(cfg, repo)
+        os.fchdir(folder)
+        os.close(folder)
+        env['RESTIC_REPOSITORY'] = 'local:.'
     if cfg.side == 'system':
         env.update({k: os.environ[k] for k in ('TERM', 'TZ') if k in os.environ})
     if 'RESTIC_PROGRESS_FPS' not in os.environ:
