@@ -51,6 +51,11 @@
       ansible.builtin.import_tasks: tasks/mpd.yml
       tags: [mpd]
 
+    # Needs the agents' key in Secretive and the private vars.
+    - name: Agents' SSH login
+      ansible.builtin.import_tasks: tasks/agents_ssh.yml
+      tags: [agents-ssh]
+
     # After the Mac settings, which set the host name that the backups record.
     - name: Backups
       ansible.builtin.import_tasks: tasks/backup.yml

@@ -1,0 +1,57 @@
+---
+# How coding agents on this Mac log in to my servers: with a Secretive key of
+# their own, as a user whose rights the server limits. Claude Code runs only the
+# ssh commands in claude_sandbox_excluded_commands outside its sandbox, and they
+# read only the file written here.
+
+- name: Set up the agents' SSH login
+  when: agents_ssh_hosts | length > 0
+  block:
+    - name: Read the public keys in Secretive
+      ansible.builtin.command:
+        argv: [/usr/bin/ssh-add, -L]
+      environment:
+        SSH_AUTH_SOCK: "{{ secretive_agent_socket }}"
+      register: agents_ssh_secretive_keys
+      changed_when: false
+      # 1: the agent holds no key yet.
+      failed_when: agents_ssh_secretive_keys.rc not in [0, 1]
+      check_mode: false
+
+    # Secretive ends a public key with "<name with dashes>@secretive.<host>".
+    - name: Find the agents' key
+      ansible.builtin.set_fact:
+        agents_ssh_public_keys: >-
+          {{ agents_ssh_secretive_keys.stdout_lines
+             | select('search', ' ' ~ (agents_ssh_key_name | replace(' ', '-') | regex_escape) ~ '@secretive[.]')
+             | list }}
+
+    - name: Require exactly one such key
+      ansible.builtin.assert:
+        that: agents_ssh_public_keys | length == 1
+        fail_msg: >-
+          Found {{ agents_ssh_public_keys | length }} keys named
+          '{{ agents_ssh_key_name }}' in Secretive. Create one with the
+          protection level Notify, and put its public key on the servers.
+        quiet: true
+
+    - name: Create the SSH folder
+      ansible.builtin.file:
+        path: "{{ home_directory }}/.ssh"
+        state: directory
+        mode: "0700"
+
+    # ssh takes the public half as IdentityFile to pick the key in the agent.
+    - name: Export the agents' public key
+      ansible.builtin.copy:
+        content: "{{ agents_ssh_public_keys | first }}\n"
+        dest: "{{ home_directory }}/.ssh/agents.pub"
+        mode: "0644"
+        follow: false
+
+    - name: Write the agents' SSH settings
+      ansible.builtin.template:
+        src: agents-ssh.conf.j2
+        dest: "{{ home_directory }}/.ssh/agents.conf"
+        mode: "0600"
+        follow: false

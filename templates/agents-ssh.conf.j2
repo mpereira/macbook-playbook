@@ -1,0 +1,19 @@
+# Written by macbook-playbook (tasks/agents_ssh.yml).
+#
+# Read only with ssh -F ~/.ssh/agents.conf <host>. With -F, ssh skips
+# ~/.ssh/config and /etc/ssh/ssh_config, so nothing else can add options to
+# these hosts, such as a ProxyCommand that would run on this Mac.
+{% for host in agents_ssh_hosts %}
+
+Host {{ host.alias }}
+  HostName {{ host.hostname }}
+  User {{ host.user }}
+  IdentityAgent "{{ secretive_agent_socket }}"
+  IdentityFile "{{ home_directory }}/.ssh/agents.pub"
+  IdentitiesOnly yes
+  ForwardAgent no
+  ClearAllForwardings yes
+  ProxyCommand none
+  PermitLocalCommand no
+  StrictHostKeyChecking yes
+{% endfor %}
