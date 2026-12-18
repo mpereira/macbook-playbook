@@ -256,8 +256,11 @@ claude_allowed_unsandboxed_commands:
 claude_allowed_tools:
   # The desktop app's Browser pane starts a dev server from the working
   # directory's .claude/launch.json and stops it. The server runs outside the
-  # Bash sandbox, and Claude can write launch.json, so this lets Claude run any
-  # command unsandboxed without asking.
+  # Bash sandbox, and Claude can write launch.json. While
+  # allowUnsandboxedCommands is false, as it is below, the app shows its own
+  # approval card before it runs a launch.json command, and these rules don't
+  # remove it. Without that card they would let Claude run any command
+  # unsandboxed without asking.
   - mcp__Claude_Browser__preview_start
   - mcp__Claude_Browser__preview_stop
 
@@ -296,6 +299,13 @@ claude_managed_settings:
     excludedCommands: "{{ claude_sandbox_excluded_commands }}"
     network:
       allowUnixSockets: "{{ claude_sandbox_unix_socket_directories }}"
+      # Let sandboxed commands listen on network ports and connect to any port
+      # on localhost. Claude then starts a dev server from Bash, inside the
+      # sandbox, and opens it in the desktop app's Browser pane by its address,
+      # which the app doesn't ask about. Any sandboxed command can reach every
+      # program that listens on this Mac, and one without authentication, such
+      # as a debugger or a local database, can act for it outside the sandbox.
+      allowLocalBinding: true
     filesystem:
       allowWrite: "{{ claude_sandbox_writable_paths }}"
       denyWrite: "{{ claude_write_protected_paths }}"
