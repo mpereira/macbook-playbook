@@ -1,0 +1,68 @@
+---
+# Builds one launcher: backup_launcher.name in bin/, which starts
+# "mpereira-backup VERB". See files/mpereira-backup/launcher.
+#
+# The system launcher is what Full Disk Access is given to. A new build has a new
+# code hash, and macOS then asks for the access again, so a launcher is built
+# only when its source or what it starts changes. The record of the build is
+# written last: a build that stops halfway is done again.
+
+- name: Read how the launcher was built  # noqa: name[template]
+  ansible.builtin.slurp:
+    src: "{{ mpereira_backup_root }}/lib/launcher/{{ backup_launcher.name }}.built"
+  register: mpereira_backup_built
+  failed_when: false
+  become: true
+
+- name: Check for the launcher
+  ansible.builtin.stat:
+    path: "{{ mpereira_backup_root }}/bin/{{ backup_launcher.name }}"
+  register: mpereira_backup_built_program
+  become: true
+
+- name: Build, sign and install the launcher
+  when: >-
+    not ansible_check_mode and
+    (not (mpereira_backup_built_program.stat.exists | default(false)) or
+     (mpereira_backup_built.content | default('') | b64decode | trim) != backup_launcher_build | trim)
+  vars:
+    new: "{{ mpereira_backup_root }}/lib/launcher/{{ backup_launcher.name }}.new"
+  become: true
+  block:
+    - name: Build the launcher
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/usr/bin/cc', '-O2', '-Wall', '-DSCRIPT=' ~ (mpereira_backup_root ~ '/bin/mpereira-backup') | to_json,
+              '-DVERB=' ~ backup_launcher.verb | to_json] + backup_launcher.flags +
+             ['-o', new, mpereira_backup_root ~ '/lib/launcher/mpereira-backup-launch.c'] }}
+      changed_when: true
+
+    # The hardened runtime: no other code gets into the process, and no debugger.
+    - name: Sign the launcher
+      ansible.builtin.command:
+        argv: [/usr/bin/codesign, --force, --options, runtime, --sign, "-", --identifier, "{{ backup_launcher.label }}", "{{ new }}"]
+      changed_when: true
+
+    - name: Set who can start the launcher
+      ansible.builtin.file:
+        path: "{{ new }}"
+        owner: root
+        group: wheel
+        mode: "{{ backup_launcher.mode }}"
+
+    - name: Put the launcher in its place
+      ansible.builtin.command:
+        argv: [/bin/mv, -f, "{{ new }}", "{{ mpereira_backup_root }}/bin/{{ backup_launcher.name }}"]
+      changed_when: true
+
+    - name: Record how the launcher was built
+      ansible.builtin.copy:
+        content: "{{ backup_launcher_build }}\n"
+        dest: "{{ mpereira_backup_root }}/lib/launcher/{{ backup_launcher.name }}.built"
+        owner: root
+        group: wheel
+        mode: "0644"
+
+    - name: Note the launchd job to load again
+      ansible.builtin.set_fact:
+        mpereira_backup_new_launchers: "{{ mpereira_backup_new_launchers | default([]) + [backup_launcher.label] }}"

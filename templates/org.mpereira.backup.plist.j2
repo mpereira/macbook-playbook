@@ -4,13 +4,11 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>{{ mpereira_backup_label }}</string>
+  <string>org.mpereira.backup</string>
+  <!-- It takes no arguments: what it starts is fixed when it is built. -->
   <key>ProgramArguments</key>
   <array>
-    <string>{{ mpereira_backup_launcher }}</string>
-    <string>--config</string>
-    <string>{{ mpereira_backup_config_file }}</string>
-    <string>run</string>
+    <string>{{ mpereira_backup_root }}/bin/mpereira-backup-launch</string>
   </array>
   <!-- Every hour, and each time a drive mounts. The run does only the jobs that are due. -->
   <key>StartInterval</key>
@@ -19,9 +17,15 @@
   <true/>
   <key>RunAtLoad</key>
   <true/>
+  <!-- launchd's jobs get an error from a file that is only in iCloud, unless they ask to download it. -->
+  <key>MaterializeDatalessFiles</key>
+  <true/>
+  <!-- 077: only root reads what it writes -->
+  <key>Umask</key>
+  <integer>63</integer>
   <key>StandardOutPath</key>
-  <string>{{ mpereira_backup_state_dir }}/logs/launchd.log</string>
+  <string>{{ mpereira_backup_root }}/state/logs/launchd.log</string>
   <key>StandardErrorPath</key>
-  <string>{{ mpereira_backup_state_dir }}/logs/launchd.log</string>
+  <string>{{ mpereira_backup_root }}/state/logs/launchd.log</string>
 </dict>
 </plist>

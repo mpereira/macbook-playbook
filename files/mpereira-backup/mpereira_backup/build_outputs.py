@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import time
 
 from .util import Every, Log, iso, show, write_atomic
@@ -46,7 +47,11 @@ def bowerrc_directory(folder: str, beside: set) -> str | None:
     if not {'.bowerrc', 'bower.json'} <= beside:
         return None
     try:
-        with open(os.path.join(folder, '.bowerrc')) as f:
+        # Never through a link, and never waiting on a pipe: the folder can hold anything
+        fd = os.open(os.path.join(folder, '.bowerrc'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd) as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
             d = json.load(f).get('directory')
     except (OSError, ValueError, AttributeError):
         return None
@@ -137,11 +142,14 @@ def find(roots: list, log: Log, previous: int = 0, progress_seconds: float = 60)
 def write(path: str, roots: list, log: Log) -> int:
     """Writes the exclude file for ROOTS to PATH. Returns the number of folders it lists."""
     found, folders = find(roots, log, previous=folders_last_run(path))
-    lines = [f'# made by mpereira-backup on {iso()} from: {" ".join(roots)}', f'# folders read: {folders}']
+    lines = [f'# made by mpereira-backup on {iso()}', f'# folders read: {folders}']
     kept = 0
     for p in found:
         if p != p.strip():
             log(f'build outputs: kept, because restic cannot match a path that starts or ends with a space: {show(p)}')
+            continue
+        if len(p.splitlines()) > 1:   # its second line would be a pattern of its own
+            log(f'build outputs: kept, because its name has a line break: {p!r}')
             continue
         lines.append(pattern(p))
         kept += 1
