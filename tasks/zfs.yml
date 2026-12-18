@@ -18,6 +18,19 @@
     state: present
   when: not zfs_zpool.stat.exists
 
+# The installer leaves these files to the user who installs them, and launchd
+# runs them as root at each start: any program of the user could become root.
+- name: Give the OpenZFS programs to root
+  ansible.builtin.file:
+    path: /usr/local/zfs
+    state: directory
+    owner: root
+    group: wheel
+    mode: u=rwX,go=rX
+    recurse: true
+    follow: false
+  become: true
+
 # The read cache (ARC) may otherwise grow to almost half the memory, and on the
 # last Mac it did while the Mac was swapping. Read at boot, before the pools
 # are imported.

@@ -1,0 +1,38 @@
+---
+# Loads one launchd job (backup_job: label, domain, plist, changed) if launchd
+# doesn't have it, and loads it again when its plist or launcher changed.
+
+- name: Ask launchd for the job
+  ansible.builtin.command:
+    argv: [/bin/launchctl, print, "{{ backup_job.domain }}/{{ backup_job.label }}"]
+  register: mpereira_backup_loaded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Unload the job that changed
+  when: mpereira_backup_loaded.rc == 0 and backup_job.changed
+  become: "{{ backup_job.domain == 'system' }}"
+  block:
+    - name: Unload the job
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "{{ backup_job.domain }}/{{ backup_job.label }}"]
+      changed_when: true
+      failed_when: false
+
+    - name: Wait until the job is gone
+      ansible.builtin.command:
+        argv: [/bin/launchctl, print, "{{ backup_job.domain }}/{{ backup_job.label }}"]
+      register: mpereira_backup_unloaded
+      until: mpereira_backup_unloaded.rc != 0
+      retries: 30
+      delay: 2
+      changed_when: false
+      failed_when: mpereira_backup_unloaded.rc == 0
+
+- name: Load the job
+  ansible.builtin.command:
+    argv: [/bin/launchctl, bootstrap, "{{ backup_job.domain }}", "{{ backup_job.plist }}"]
+  when: mpereira_backup_loaded.rc != 0 or backup_job.changed
+  become: "{{ backup_job.domain == 'system' }}"
+  changed_when: true

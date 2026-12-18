@@ -14,7 +14,7 @@ import os
 import shutil
 import stat
 
-from . import restic
+from . import restic, system
 from .config import Config, Repository
 from .quarantine import CACHEDIR_SIGNATURE, Coverage, covering, under
 from .transfer import Hasher
@@ -27,17 +27,17 @@ SHOWN = 50
 
 # --- the read-back of new files ---
 
-def _sha256(path: str) -> str:
+def _sha256(path: str, dir_fd: int) -> str:
     h = hashlib.sha256()
-    with open(path, 'rb') as f:
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd), 'rb') as f:
         for block in iter(lambda: f.read(1 << 20), b''):
             h.update(block)
     return h.hexdigest()
 
 
-def _read_one(path: str) -> str:
+def _read_one(path: str, dir_fd: int) -> str:
     try:
-        return _sha256(path)
+        return _sha256(path, dir_fd)
     except OSError:
         return ''
 
@@ -49,15 +49,29 @@ def read_new(cfg: Config, repo: Repository, since: datetime.datetime, log: Log) 
     if not folder:
         raise Fail(f'{repo.name} is not on a disk: its new files cannot be read back here; use '
                    f'"mpereira-backup check {repo.name} -- --read-data-subset 1/12"', 64)
-    if not os.path.isfile(os.path.join(folder, 'config')):
+    # Everything below goes through the open folder: the path could name another folder a moment later (system.open_repo)
+    try:
+        top_fd = system.open_repo(cfg, repo) if cfg.side == 'system' else os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as e:
+        raise Fail(f'cannot open {show(folder)}: {e.strerror}', 69)
+    try:
+        return _read_new(repo, folder, top_fd, since, log)
+    finally:
+        os.close(top_fd)
+
+
+def _read_new(repo: Repository, folder: str, top_fd: int, since: datetime.datetime, log: Log) -> tuple:
+    try:
+        os.stat('config', dir_fd=top_fd)
+    except FileNotFoundError:
         raise Fail(f'{show(folder)} is not a restic repository (is its drive mounted?)', 69)
     since_ns = int(since.timestamp() * 1e9)
     todo, total = [], 0
-    for top in TOPS:
-        for d, _, names in os.walk(os.path.join(folder, top)):
+    for top in sorted(set(TOPS) & set(os.listdir(top_fd))):
+        for d, _, names, fd in os.fwalk(top, dir_fd=top_fd):
             for n in names:
                 p = os.path.join(d, n)
-                st = os.lstat(p)
+                st = os.stat(n, dir_fd=fd, follow_symlinks=False)
                 total += 1
                 if st.st_mtime_ns >= since_ns and stat.S_ISREG(st.st_mode):
                     todo.append((p, st.st_size))
@@ -69,10 +83,10 @@ def read_new(cfg: Config, repo: Repository, since: datetime.datetime, log: Log) 
     bad, done = [], 0
     every = Every(60)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for (p, s), h in zip(todo, pool.map(_read_one, [p for p, _ in todo])):
+        for (p, s), h in zip(todo, pool.map(lambda t: _read_one(t[0], top_fd), todo)):
             done += s
             if h != os.path.basename(p):
-                bad.append(p)
+                bad.append(os.path.join(folder, p))
             if every():
                 log(f'{repo.name}: read back {human_bytes(done)} of {human_bytes(size)}')
     for p in bad[:SHOWN]:

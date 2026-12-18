@@ -281,9 +281,10 @@ def backup(cfg: Config, name: str, log: Log, continuing: bool = False, extra: li
             free = free_bytes(folder)
             if free < repo.min_free_bytes:
                 raise Fail(f'{name}: only {human_bytes(free)} free where it is, under {human_bytes(repo.min_free_bytes)}; '
-                           f'backup stopped', 75)
+                           f'backup stopped', 75, public=True)
         log(head)
-        note_step(cfg.state_dir, f'backing up to {name}, {i} of {len(units)}: {show(u.name)}')
+        note_step(cfg, f'backing up to {name}, {i} of {len(units)}: {show(u.name)}',
+                  f'backing up to {name}, {i} of {len(units)}')
         args = list(base)
         if u.tag:
             args += ['--tag', u.tag]
