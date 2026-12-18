@@ -126,9 +126,10 @@ touch_id_secret_idle_timeout_seconds: 60
 # mpereira-backup ##########################################################
 #############################################################################
 
-# Where the tool is installed. Full Disk Access is given to the launcher, so
-# moving it needs a new grant.
-mpereira_backup_lib_dir: /usr/local/lib/mpereira-backup
+# Where the tool is installed: the package in the home folder, so that nothing
+# here needs root, and the commands next to touch-id-secret. Full Disk Access is
+# given to the launcher, so moving it needs a new grant.
+mpereira_backup_lib_dir: "{{ home_directory }}/.local/share/mpereira-backup"
 mpereira_backup_bin: /usr/local/bin/mpereira-backup
 mpereira_backup_launcher: /usr/local/bin/mpereira-backup-launch
 

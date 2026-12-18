@@ -63,7 +63,7 @@ make provision ARGS='--tags backup'
 | `mpereira_backup_secret_files` | `[]` | files written with mode 0600 and never logged: a list of `{path, content}`, such as the password files and the B2 keys |
 | `mpereira_backup_config_file` | `~/.config/mpereira-backup/config.json` | the settings file |
 | `mpereira_backup_state_dir` | `~/.local/state/mpereira-backup` | where the folders for the settings and the logs are made (set `state_dir` in the settings to the same) |
-| `mpereira_backup_lib_dir` | `/usr/local/lib/mpereira-backup` | the Python package, the files that come with it (`share/`), and the launcher's source |
+| `mpereira_backup_lib_dir` | `~/.local/share/mpereira-backup` | the Python package, the files that come with it (`share/`), and the launcher's source |
 | `mpereira_backup_bin` | `/usr/local/bin/mpereira-backup` | the command |
 | `mpereira_backup_launcher` | `/usr/local/bin/mpereira-backup-launch` | the launcher that launchd starts, which holds Full Disk Access |
 | `mpereira_backup_launch_agent` | `true` | install and load the launchd agent |
@@ -833,7 +833,7 @@ imported). Ejecting a ZFS pool needs `sudo`, so run it in a terminal.
 | `STATE_DIR/PAUSED` | the scheduled runs are paused while it exists |
 | `STATE_DIR/lock` | the lock (`flock`: a crash leaves no stale lock) |
 | `~/Library/LaunchAgents/org.mpereira.backup.plist` | the agent |
-| `/usr/local/bin/mpereira-backup`, `/usr/local/bin/mpereira-backup-launch`, `/usr/local/lib/mpereira-backup/` | the command, the launcher, and the package |
+| `/usr/local/bin/mpereira-backup`, `/usr/local/bin/mpereira-backup-launch`, `~/.local/share/mpereira-backup/` | the command, the launcher, and the package |
 
 ## Exit codes
 
