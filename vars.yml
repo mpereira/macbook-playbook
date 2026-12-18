@@ -252,10 +252,14 @@ claude_allowed_unsandboxed_commands:
   - git fetch *
   - git push *
 
-# Whole permission rules for tools that run without a prompt. Empty on purpose:
-# the browser preview tools start a dev server from a launch.json that Claude
-# can write, outside the sandbox, so they ask first.
-claude_allowed_tools: []
+# Tools that run without a permission prompt, as whole permission rules.
+claude_allowed_tools:
+  # The desktop app's Browser pane starts a dev server from the working
+  # directory's .claude/launch.json and stops it. The server runs outside the
+  # Bash sandbox, and Claude can write launch.json, so this lets Claude run any
+  # command unsandboxed without asking.
+  - mcp__Claude_Browser__preview_start
+  - mcp__Claude_Browser__preview_stop
 
 # Where Ansible writes temporary files when Claude runs it. Its default,
 # ~/.ansible, holds collections Ansible loads, so it stays unwritable.
