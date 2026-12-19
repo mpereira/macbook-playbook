@@ -13,6 +13,14 @@
     state: directory
     mode: "0755"
 
+# mpereira-org's Rust builds move each worktree's rust/target here once the
+# folder exists (scripts/rust_target_seed.py there).
+- name: Create the folder for the Rust build output of mpereira-org's worktrees
+  ansible.builtin.file:
+    path: "{{ claude_rust_targets_directory }}"
+    state: directory
+    mode: "0755"
+
 - name: Create the Claude Code managed settings directory
   ansible.builtin.file:
     path: "{{ claude_managed_settings_directory }}"
