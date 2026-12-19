@@ -199,6 +199,7 @@ claude_sandbox_writable_paths:
   # local Rust build takes a ticket here, so builds in different worktrees never
   # run at once. It holds only lock files.
   - "/private/tmp/mpereira-rust-dev-{{ ansible_facts.user_uid }}"
+  - "{{ claude_rust_targets_directory }}"
 
 # Directories where sandboxed commands may use Unix sockets: the sandbox's own
 # $TMPDIR in the desktop app and the CLI (Terraform providers listen there). Not
@@ -264,6 +265,11 @@ claude_ansible_temporary_directory: /tmp/claude/ansible
 # The pnpm store for every pnpm Claude runs, so sandboxed installs don't create
 # a store inside each worktree. Must be absolute.
 claude_pnpm_store_directory: "{{ home_directory }}/.agents/pnpm-store"
+
+# The Rust build output of every mpereira-org worktree. Together in one folder
+# that agents may write, so a build in any worktree can delete the least recently
+# used ones when all of them hold too much (scripts/rust_target_seed.py there).
+claude_rust_targets_directory: "{{ home_directory }}/Library/Caches/mpereira-org/rust-targets"
 
 claude_managed_settings:
   permissions:
