@@ -243,14 +243,32 @@ claude_sandbox_excluded_commands:
   # The converge skill's cross-model reviews (codex exec, claude -p, agy).
   - ~/.agents/skills/converge/bin/agent-review *
 
+# More commands in the claude_sandbox_excluded_commands format, for one person's
+# projects. Private vars set this list; make base leaves it empty. Claude Code
+# reads a pattern ending in ":*" as the command before the colon followed by a
+# space, so end a pattern in "*" instead when the command has no space there.
+claude_sandbox_extra_excluded_commands: []
+
+claude_sandbox_all_excluded_commands: >-
+  {{ (claude_sandbox_excluded_commands + claude_sandbox_extra_excluded_commands) | unique(case_sensitive=true) }}
+
 # Hosts WebFetch reaches without a prompt; also the sandbox's network allowlist.
 # "*" means any host.
 claude_allowed_domains:
   - "*"
 
+# Unsandboxed commands that run without a permission prompt. Each one becomes a
+# Bash(...) rule.
 claude_allowed_unsandboxed_commands:
   - git fetch *
   - git push *
+
+# More unsandboxed commands that run without a permission prompt, for one
+# person's projects. Private vars set this list; make base leaves it empty.
+claude_allowed_extra_unsandboxed_commands: []
+
+claude_allowed_all_unsandboxed_commands: >-
+  {{ (claude_allowed_unsandboxed_commands + claude_allowed_extra_unsandboxed_commands) | unique(case_sensitive=true) }}
 
 # Whole permission rules for tools that run without a prompt. Empty on purpose:
 # the browser preview tools start a dev server from a launch.json that Claude
@@ -269,7 +287,7 @@ claude_managed_settings:
   permissions:
     allow: >-
       {{ claude_allowed_domains | map('regex_replace', '^(.*)$', 'WebFetch(domain:\1)') | list
-         + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\1)') | list
+         + claude_allowed_all_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\1)') | list
          + claude_allowed_tools }}
     deny: >-
       {{ claude_write_protected_paths | map('regex_replace', '^(.*)$', 'Edit(\1/**)') | list
@@ -289,7 +307,7 @@ claude_managed_settings:
     allowUnsandboxedCommands: false
     # Go programs (gh, terraform, gmailctl) verify TLS through trustd.
     enableWeakerNetworkIsolation: true
-    excludedCommands: "{{ claude_sandbox_excluded_commands }}"
+    excludedCommands: "{{ claude_sandbox_all_excluded_commands }}"
     network:
       allowUnixSockets: "{{ claude_sandbox_unix_socket_directories }}"
     filesystem:
