@@ -5,7 +5,7 @@
 
 A cloud thread stops at a draft: PR CI skips drafts, and the review tools
 (~/.agents/skills/converge) exist only here. A LaunchAgent runs this script
-every few minutes. Each run takes the oldest draft that is due, checks its
+every minute. Each run takes the oldest draft that is due, checks its
 branch out in a worktree of its own and starts Claude Code there, which takes
 the pull request through the repository's own process up to the ready mark and
 the push that starts its checks. The next run is then free for the next draft.
