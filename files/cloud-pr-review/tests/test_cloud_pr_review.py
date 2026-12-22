@@ -42,7 +42,14 @@ class JobTest(unittest.TestCase):
         self.checkout = self.root / "checkout"
         git(self.root, "clone", "-q", str(origin), str(self.checkout))
         self.head = git(origin, "rev-parse", "HEAD")
-        self.repository = {"name": NAME, "checkout": str(self.checkout), "base": "main"}
+        self.repository = {
+            "name": NAME,
+            "checkout": str(self.checkout),
+            "base": "main",
+            "first_check": "First",
+            "human_review_check": "Human",
+            "human_review_label": "needs-human-review",
+        }
         self.config = {
             "repositories": [self.repository],
             "author": "me",
@@ -53,6 +60,7 @@ class JobTest(unittest.TestCase):
             "session_timeout_minutes": 1,
             "retry_minutes": 60,
             "max_attempts": 2,
+            "checks_start_minutes": 20,
             "worktree_directory": str(self.root / "worktrees"),
             "state_directory": str(self.root),
         }
@@ -64,6 +72,8 @@ class JobTest(unittest.TestCase):
         pull = {
             "number": 7,
             "state": "open",
+            "merged": False,
+            "body": "",
             "draft": True,
             "user": {"login": "me"},
             "head": {"ref": "claude/project-thread-a", "sha": self.head, "repo": {"full_name": NAME}},
@@ -73,14 +83,14 @@ class JobTest(unittest.TestCase):
         }
         return {**pull, **changes}
 
-    def review(self, state: dict, result: tuple[bool, str], after: dict) -> None:
+    def work_on(self, state: dict, result: tuple[bool, str], after: dict, problems: list[str] | None = None) -> None:
         with (
             mock.patch.object(job, "run_claude", return_value=result),
             mock.patch.object(job, "github", return_value=after),
-            mock.patch.object(job, "send_notice", side_effect=lambda *a: self.notices.append(a[2])),
+            mock.patch.object(job, "send_notice", side_effect=lambda *a: self.notices.append(a[4])),
             mock.patch.object(job, "log"),
         ):
-            job.review(self.repository, self.pull, self.config, state, self.state_file)
+            job.work_on(self.repository, self.pull, problems or [], self.config, state, self.state_file)
 
     def test_only_own_cloud_drafts_into_the_base_are_candidates(self) -> None:
         def candidate(**changes: object) -> bool:
@@ -110,15 +120,16 @@ class JobTest(unittest.TestCase):
 
     def test_ready_pull_request_needs_no_notice(self) -> None:
         state: dict = {}
-        self.review(state, (True, "Outcome: ready"), self.make_pull(draft=False))
+        self.work_on(state, (True, "Outcome: ready"), self.make_pull(draft=False))
         self.assertEqual(self.notices, [])
+        self.assertTrue(state["me/repo#7"]["watching"])
         self.assertEqual(git(Path(state["me/repo#7"]["worktree"]), "rev-parse", "HEAD"), self.head)
 
     def test_draft_left_by_a_session_gets_one_notice_and_waits_for_a_new_commit(self) -> None:
         state: dict = {}
         # The session pushed fixes before it stopped, so the head is a new one.
         after = self.make_pull(head={**self.pull["head"], "sha": "new"})
-        self.review(state, (True, "Outcome: a finding is contested"), after)
+        self.work_on(state, (True, "Outcome: a finding is contested"), after)
         self.assertEqual(len(self.notices), 1)
         entry = job.load_state(self.state_file)["me/repo#7"]
         self.assertFalse(job.is_due(entry, "new", 1e12, self.config))
@@ -126,25 +137,25 @@ class JobTest(unittest.TestCase):
 
     def test_failed_sessions_are_tried_again_up_to_the_limit(self) -> None:
         state: dict = {}
-        self.review(state, (False, "usage limit"), self.pull)
+        self.work_on(state, (False, "usage limit"), self.pull)
         entry = state["me/repo#7"]
         self.assertEqual(self.notices, [])
         self.assertFalse(job.is_due(entry, self.head, entry["last_end"] + 59 * 60, self.config))
         self.assertTrue(job.is_due(entry, self.head, entry["last_end"] + 60 * 60, self.config))
-        self.review(state, (False, "usage limit"), self.pull)
+        self.work_on(state, (False, "usage limit"), self.pull)
         self.assertEqual(self.notices, ["usage limit"])
         self.assertFalse(job.is_due(entry, self.head, 1e12, self.config))
 
     def test_a_branch_that_exists_locally_is_left_alone(self) -> None:
         git(self.checkout, "branch", "claude/project-thread-a")
         state: dict = {}
-        self.review(state, (True, "not reached"), self.pull)
+        self.work_on(state, (True, "not reached"), self.pull)
         self.assertEqual(state["me/repo#7"]["attempts"], 1)
         self.assertNotIn("worktree", state["me/repo#7"])
 
     def test_clean_up_removes_only_what_the_pull_request_has(self) -> None:
         state: dict = {}
-        self.review(state, (True, "Outcome: ready"), self.make_pull(draft=False))
+        self.work_on(state, (True, "Outcome: ready"), self.make_pull(draft=False))
         worktree = Path(state["me/repo#7"]["worktree"])
 
         def clean_up(pull: dict) -> None:
@@ -167,6 +178,90 @@ class JobTest(unittest.TestCase):
         self.assertEqual(state, {})
         self.assertEqual(git(self.checkout, "branch", "--list", "claude/*"), "")
 
+    def checks(self, *runs: tuple[str, str | None], statuses: tuple[str, ...] = (), waited: float = 0, **pull: object):
+        answers = {
+            "check-runs": {"check_runs": [
+                {"id": i, "name": n, "conclusion": c, "status": "completed" if c else "queued", "html_url": f"u{i}"}
+                for i, (n, c) in enumerate(runs)
+            ]},
+            "status": {"statuses": [
+                {"id": i, "context": "Vercel", "state": state, "description": "d"} for i, state in enumerate(statuses)
+            ]},
+        }  # fmt: skip
+        with mock.patch.object(job, "github", side_effect=lambda path: answers[path.split("/")[-1].split("?")[0]]):
+            return job.check_problems(self.repository, self.make_pull(draft=False, **pull), waited, self.config)
+
+    def test_checks(self) -> None:
+        human = {"labels": [{"name": "needs-human-review"}]}
+        passed = ("First", "success")
+        self.assertEqual(self.checks(passed, ("Rust", "skipped"), statuses=("success",)), [])
+        self.assertIsNone(self.checks(passed, ("Rust", None)))
+        self.assertIsNone(self.checks(passed, statuses=("pending",)))
+        self.assertEqual(self.checks(passed, ("Human", "failure"), **human), [])
+        self.assertEqual(len(self.checks(passed, ("Human", "failure"))), 1)
+        self.assertEqual(self.checks(passed, ("Rust", "failure"), ("Rust", "success")), [])
+        self.assertIn("u2", self.checks(passed, ("Rust", "success"), ("Rust", "failure"))[0])
+        self.assertEqual(len(self.checks(passed, statuses=("failure",))), 1)
+        self.assertIn("preview", self.checks(passed, body="x\nMerge: hold. The preview needs a look.\n")[0])
+        # Only the draft's skipped run, or none.
+        self.assertIsNone(self.checks(("First", "skipped"), waited=19 * 60))
+        self.assertIn("No checks", self.checks(("First", "skipped"), waited=20 * 60)[0])
+
+    def test_a_failed_check_brings_a_session_back_up_to_the_limit(self) -> None:
+        ready = self.make_pull(draft=False)
+        state: dict = {}
+        self.work_on(state, (True, "Outcome: ready"), ready)
+        entry = state["me/repo#7"]
+
+        def next_problems(problems: list[str] | None, minutes: float) -> list[str] | None:
+            with (
+                mock.patch.object(job, "github", return_value=ready),
+                mock.patch.object(job, "check_problems", return_value=problems),
+                mock.patch.object(job, "send_notice", side_effect=lambda *a: self.notices.append(a[4])),
+                mock.patch.object(job, "log"),
+            ):
+                found = job.next_problems(self.config, state, self.state_file, entry["last_end"] + minutes * 60)
+            return found and found[2]
+
+        self.assertIsNone(next_problems(None, 5))
+        self.assertEqual(next_problems(["a"], 5), ["a"])
+        self.work_on(state, (True, "Outcome: rerun"), ready, ["a"])
+        # The same failure waits, since the rerun may not have started. Another one doesn't.
+        self.assertIsNone(next_problems(["a"], 5))
+        self.assertEqual(next_problems(["a"], 60), ["a"])
+        self.assertEqual(next_problems(["b"], 5), ["b"])
+        self.work_on(state, (True, "Outcome: rerun"), ready, ["b"])
+        self.assertEqual(self.notices, [])
+        self.assertIsNone(next_problems(["c"], 5))
+        self.assertEqual(self.notices, ["after 2 tries: c"])
+        self.assertFalse(entry["watching"])
+
+    def test_passed_checks_end_the_watch(self) -> None:
+        ready = self.make_pull(draft=False)
+        state: dict = {}
+        self.work_on(state, (True, "Outcome: ready"), ready)
+        with (
+            mock.patch.object(job, "github", return_value=ready),
+            mock.patch.object(job, "check_problems", return_value=[]),
+            mock.patch.object(job, "log"),
+        ):
+            self.assertIsNone(job.next_problems(self.config, state, self.state_file, 0))
+        self.assertFalse(state["me/repo#7"]["watching"])
+
+    def test_a_merge_that_needs_a_rollout_gets_one_notice(self) -> None:
+        state: dict = {}
+        self.work_on(state, (True, "Outcome: ready\nRollout: deploy the api\n"), self.make_pull(draft=False))
+        merged = self.make_pull(state="closed", merged=True, draft=False)
+        (Path(state["me/repo#7"]["worktree"]) / "notes").write_text("keeps the entry")
+        for _ in range(2):
+            with (
+                mock.patch.object(job, "github", return_value=merged),
+                mock.patch.object(job, "send_notice", side_effect=lambda *a: self.notices.append(a[4])),
+                mock.patch.object(job, "log"),
+            ):
+                job.clean_up(self.config, state, self.state_file)
+        self.assertEqual(self.notices, ["deploy the api"])
+
     def test_results(self) -> None:
         self.assertEqual(job.read_result(0, '{"result": "done", "is_error": false}'), (True, "done"))
         self.assertEqual(job.read_result(0, '{"result": "limit", "is_error": true}'), (False, "limit"))
@@ -186,7 +281,7 @@ class JobTest(unittest.TestCase):
             mock.patch.object(job, "STOP_GRACE_SECONDS", 0.2),
             mock.patch.object(job, "log") as log,
         ):
-            result = job.run_claude(self.repository, self.pull, self.root, {**self.config, **config})
+            result = job.run_claude(self.repository, self.pull, self.root, {**self.config, **config}, [])
         return result, [call.args[0].strip() for call in log.call_args_list]
 
     def test_the_log_shows_a_running_session(self) -> None:
