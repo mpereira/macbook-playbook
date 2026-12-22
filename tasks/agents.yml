@@ -52,6 +52,14 @@
     backup: true
   become: true
 
+- name: Install my Claude Code instructions for every project
+  ansible.builtin.copy:
+    content: "{{ claude_user_instructions }}"
+    dest: "{{ home_directory }}/.claude/CLAUDE.md"
+    mode: "0644"
+    backup: true
+  when: claude_user_instructions | length > 0
+
 - name: Set Codex's default model
   community.general.ini_file:
     path: "{{ home_directory }}/.codex/config.toml"

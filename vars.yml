@@ -167,6 +167,18 @@ agents_ssh_key_name: Agents SSH notify
 agents_ssh_hosts: []
 
 #############################################################################
+# Agents' SSH login ########################################################
+#############################################################################
+
+# The Secretive key that coding agents log in to servers with. It must have the
+# protection level Notify, so it works without Touch ID.
+agents_ssh_key_name: Agents SSH notify
+
+# The servers, as {alias: ..., hostname: ..., user: ...}. They come from the
+# private vars. While the list is empty, nothing is written.
+agents_ssh_hosts: []
+
+#############################################################################
 # Claude Code ##############################################################
 #############################################################################
 
@@ -186,13 +198,19 @@ claude_write_protected_paths:
   - ~/.config/restic
   - ~/Library/Application Support/gmailctl
 
-# Paths Claude must not read: a Read deny rule and a sandbox denyRead entry.
-# Sandboxed commands can reach any host, so a secret they can read can leave this
-# Mac. Not ~/.aws or ~/.config/gh: the AWS CLI and gh read them in the sandbox.
+# Files and folders Claude must not read: Read deny rules and a sandbox denyRead
+# entry. A secret that a sandboxed command can read can leave this Mac through any
+# host it reaches. Not ~/.config/gh: gh reads it in the sandbox.
 claude_read_protected_paths:
   - ~/.ssh
+  - ~/.aws
   - ~/.config/restic
   - ~/Library/Application Support/gmailctl
+
+# More of them, for one person's projects. Private vars set this list.
+claude_read_protected_extra_paths: []
+
+claude_read_protected_all_paths: "{{ claude_read_protected_paths + claude_read_protected_extra_paths }}"
 
 # Paths outside the working directory that sandboxed commands may write.
 claude_sandbox_writable_paths:
@@ -273,19 +291,64 @@ claude_sandbox_excluded_commands:
   # The converge skill's cross-model reviews (codex exec, claude -p, agy).
   - ~/.agents/skills/converge/bin/agent-review *
 
-# Hosts WebFetch reaches without a prompt; also the sandbox's network allowlist.
-# "*" means any host.
-claude_allowed_domains:
-  - "*"
+# More commands in the claude_sandbox_excluded_commands format, for one person's
+# projects. Private vars set this list; make base leaves it empty. Claude Code
+# reads a pattern ending in ":*" as the command before the colon followed by a
+# space, so end a pattern in "*" instead when the command has no space there.
+claude_sandbox_extra_excluded_commands: []
 
+claude_sandbox_all_excluded_commands: >-
+  {{ (claude_sandbox_excluded_commands + claude_sandbox_extra_excluded_commands) | unique(case_sensitive=true) }}
+
+# Hosts that sandboxed commands reach: where builds and package managers
+# download from. A sandboxed command can send what it reads to any host here. In
+# auto mode Claude names any other host for one command, and the classifier
+# reviews it. WebFetch has its own rule in claude_managed_settings.
+claude_sandbox_allowed_domains:
+  - github.com
+  - api.github.com
+  - codeload.github.com
+  - raw.githubusercontent.com
+  - objects.githubusercontent.com
+  - release-assets.githubusercontent.com
+  - registry.npmjs.org
+  - nodejs.org
+  - pypi.org
+  - files.pythonhosted.org
+  - index.crates.io
+  - static.crates.io
+  - static.rust-lang.org
+  - repo1.maven.org
+  - repo.clojars.org
+  - registry.terraform.io
+  - releases.hashicorp.com
+  - cdn.playwright.dev
+  # next/font downloads fonts during a build.
+  - fonts.googleapis.com
+  - fonts.gstatic.com
+
+# More hosts, for one person's projects. Private vars set this list.
+claude_sandbox_extra_allowed_domains: []
+
+# Unsandboxed commands that run without a permission prompt or a review. Each one
+# becomes a Bash(...) rule. No "*": git fetch --upload-pack and git push
+# --receive-pack run any program, and git push runs hooks that Claude can edit. In
+# auto mode the classifier reviews every other fetch and every push.
 claude_allowed_unsandboxed_commands:
-  - git fetch *
-  - git push *
+  - git fetch
+  - git fetch origin
+  - git fetch origin main
+  - git fetch --tags origin main
 
-# Whole permission rules for tools that run without a prompt. Empty on purpose:
-# the browser preview tools start a dev server from a launch.json that Claude
-# can write, outside the sandbox, so they ask first.
-claude_allowed_tools: []
+# What auto mode's classifier should know and allow, as sentences, on top of its
+# built-in rules. Private vars set these lists.
+# https://code.claude.com/docs/en/auto-mode-config
+claude_auto_mode_environment: []
+claude_auto_mode_allow: []
+
+# My instructions for every project, written to ~/.claude/CLAUDE.md. While this is
+# empty, that file is left alone. Private vars set it.
+claude_user_instructions: ""
 
 # Where Ansible writes temporary files when Claude runs it. Its default,
 # ~/.ansible, holds collections Ansible loads, so it stays unwritable.
@@ -302,13 +365,19 @@ claude_rust_targets_directory: "{{ home_directory }}/Library/Caches/mpereira-org
 
 claude_managed_settings:
   permissions:
+    # WebFetch without "(domain:*)", which would open the sandbox to every host.
     allow: >-
-      {{ claude_allowed_domains | map('regex_replace', '^(.*)$', 'WebFetch(domain:\1)') | list
-         + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\1)') | list
-         + claude_allowed_tools }}
+      {{ ['WebFetch']
+         + claude_allowed_unsandboxed_commands | map('regex_replace', '^(.*)$', 'Bash(\1)') | list }}
+    # Read(path) covers a file, and Read(path/**) what is in a folder.
     deny: >-
       {{ claude_write_protected_paths | map('regex_replace', '^(.*)$', 'Edit(\1/**)') | list
-         + claude_read_protected_paths | map('regex_replace', '^(.*)$', 'Read(\1/**)') | list }}
+         + claude_read_protected_all_paths | map('regex_replace', '^(.*)$', 'Read(\1)') | list
+         + claude_read_protected_all_paths | map('regex_replace', '^(.*)$', 'Read(\1/**)') | list }}
+  autoMode:
+    # "$defaults" keeps the built-in rules.
+    environment: "{{ ['$defaults'] + claude_auto_mode_environment }}"
+    allow: "{{ ['$defaults'] + claude_auto_mode_allow }}"
   env:
     ANSIBLE_LOCAL_TEMP: "{{ claude_ansible_temporary_directory }}/local"
     ANSIBLE_REMOTE_TEMP: "{{ claude_ansible_temporary_directory }}/remote"
@@ -324,13 +393,21 @@ claude_managed_settings:
     allowUnsandboxedCommands: false
     # Go programs (gh, terraform, gmailctl) verify TLS through trustd.
     enableWeakerNetworkIsolation: true
-    excludedCommands: "{{ claude_sandbox_excluded_commands }}"
+    excludedCommands: "{{ claude_sandbox_all_excluded_commands }}"
     network:
+      allowedDomains: "{{ claude_sandbox_allowed_domains + claude_sandbox_extra_allowed_domains }}"
       allowUnixSockets: "{{ claude_sandbox_unix_socket_directories }}"
+      # Let sandboxed commands listen on network ports and connect to any port
+      # on localhost. Claude then starts a dev server from Bash, inside the
+      # sandbox, and opens it in the desktop app's Browser pane by its address,
+      # which the app doesn't ask about. Any sandboxed command can reach every
+      # program that listens on this Mac, and one without authentication, such
+      # as a debugger or a local database, can act for it outside the sandbox.
+      allowLocalBinding: true
     filesystem:
       allowWrite: "{{ claude_sandbox_writable_paths }}"
       denyWrite: "{{ claude_write_protected_paths }}"
-      denyRead: "{{ claude_read_protected_paths }}"
+      denyRead: "{{ claude_read_protected_all_paths }}"
   # Keep the restrictions the desktop app passes to Claude Code.
   parentSettingsBehavior: merge
 
