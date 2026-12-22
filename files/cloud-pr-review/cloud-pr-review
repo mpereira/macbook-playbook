@@ -232,6 +232,29 @@ def next_draft(config: dict, state: dict[str, dict], now: float) -> tuple[dict, 
     return None
 
 
+def catch_up(path: Path, branch: str) -> None:
+    """Move an earlier session's worktree to the branch's newest commit, unless that would lose work.
+
+    The session can't always do it: its sandbox refuses every write to some paths,
+    such as .claude/skills, so a checkout that changes one of them fails there.
+    """
+    remote = f"origin/{branch}"
+    local, newest = run(["git", "rev-parse", "HEAD", remote], cwd=path).split()
+    if local == newest:
+        return
+    if run(["git", "branch", "--show-current"], cwd=path).strip() != branch:
+        raise JobError(f"it isn't on {branch}, so a rebase may be under way")
+    unpushed = run(["git", "rev-list", f"{remote}..HEAD"], cwd=path).split()
+    # Every commit that a fetch or a push here has seen at the tip of the remote
+    # branch. After a force-push, the old tip is only in this list.
+    if unpushed and local not in run(["git", "reflog", "show", "--format=%H", remote], cwd=path).split():
+        raise JobError("it has commits that were never pushed")
+    # Unlike "git reset --hard", this refuses to overwrite uncommitted changes and
+    # untracked files.
+    run(["git", "checkout", "--quiet", "--no-overwrite-ignore", "-B", branch, remote], cwd=path)
+    log(f"{path}: moved from {local[:7]} to {newest[:7]}")
+
+
 def prepare_worktree(repository: dict, pull: dict, config: dict) -> Path:
     checkout = repository["checkout"]
     branch = pull["head"]["ref"]
@@ -241,6 +264,11 @@ def prepare_worktree(repository: dict, pull: dict, config: dict) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         # -b refuses a branch that exists, which would be someone's own work.
         run(["git", "worktree", "add", "-b", branch, str(path), f"origin/{branch}"], cwd=checkout)
+        return path
+    try:
+        catch_up(path, branch)
+    except JobError as error:
+        log(f"{path}: left on its old commit: {error}")
     return path
 
 
