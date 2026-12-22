@@ -145,6 +145,11 @@ cloud_pr_review_config:
     - name: mpereira/mpereira-org
       checkout: "{{ home_directory }}/projects/mpereira-org"
       base: main
+      # The first job of PR CI. A draft's run skips it.
+      first_check: Detect changes and run the static checks
+      # This check fails until I approve, on a pull request with this label.
+      human_review_check: Human review check
+      human_review_label: needs-human-review
   author: mpereira
   # The branches that cloud threads of a Claude project push to.
   branch_prefixes: [claude/project-thread-]
@@ -157,6 +162,8 @@ cloud_pr_review_config:
   # A session that fails, such as at a usage limit, is tried again.
   retry_minutes: 60
   max_attempts: 3
+  # How long after a session a pull request may show no checks at all.
+  checks_start_minutes: 20
   worktree_directory: "{{ home_directory }}/.agents/worktrees"
   state_directory: "{{ home_directory }}/.local/state/cloud-pr-review"
 
