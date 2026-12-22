@@ -136,7 +136,7 @@ cloud_pr_review_host: pluto
 cloud_pr_review_bin: "{{ home_directory }}/.local/bin/cloud-pr-review"
 cloud_pr_review_config_file: "{{ home_directory }}/.config/cloud-pr-review/config.json"
 cloud_pr_review_label: org.mpereira.cloud-pr-review
-cloud_pr_review_interval_seconds: 600
+cloud_pr_review_interval_seconds: 60
 
 cloud_pr_review_config:
   # The checkout must have its tools and git hooks installed. The job only adds
@@ -155,8 +155,9 @@ cloud_pr_review_config:
   branch_prefixes: [claude/project-thread-]
   # Put this label on a draft to keep the job away from it.
   skip_label: no-mac-review
-  # How long a draft must be without a new commit before its review starts.
-  quiet_minutes: 30
+  # How long a draft must be without a new commit before its review starts. Just
+  # long enough for a thread that pushes twice in a row.
+  quiet_minutes: 2
   model: claude-opus-5-6
   session_timeout_minutes: 240
   # A session that fails, such as at a usage limit, is tried again.
