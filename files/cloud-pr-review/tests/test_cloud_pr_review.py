@@ -168,7 +168,7 @@ class JobTest(unittest.TestCase):
         self.assertEqual(git(self.checkout, "branch", "--list", "claude/*"), "")
 
     def test_results(self) -> None:
-        self.assertEqual(job.read_result(0, 'warning\n{"result": "done", "is_error": false}\n'), (True, "done"))
+        self.assertEqual(job.read_result(0, '{"result": "done", "is_error": false}'), (True, "done"))
         self.assertEqual(job.read_result(0, '{"result": "limit", "is_error": true}'), (False, "limit"))
         self.assertEqual(job.read_result(1, "not logged in"), (False, "not logged in"))
         self.assertEqual(job.read_result(1, ""), (False, ""))
@@ -176,23 +176,56 @@ class JobTest(unittest.TestCase):
         self.assertEqual(job.outcome("no such line"), "no such line")
         self.assertEqual(len(job.outcome("Outcome: " + "x" * 500)), 200)
 
-    def test_timeout_stops_what_the_session_started(self) -> None:
-        tools = self.root / "bin"
-        tools.mkdir()
-        fake = tools / "claude"
-        fake.write_text("#!/bin/sh\nsleep 60 &\necho $! > pid\nwait\n")
+    def run_fake_claude(self, script: str, **config: object) -> tuple[tuple[bool, str], list[str]]:
+        fake = self.root / "claude"
+        fake.write_text("#!/bin/sh\n" + script)
         fake.chmod(0o755)
         popen = subprocess.Popen
         with (
             mock.patch.object(job.subprocess, "Popen", side_effect=lambda argv, **k: popen([str(fake)], **k)),
-            mock.patch.dict(self.config, session_timeout_minutes=0.01),
+            mock.patch.object(job, "STOP_GRACE_SECONDS", 0.2),
+            mock.patch.object(job, "log") as log,
         ):
-            ended, message = job.run_claude(self.repository, self.pull, self.root, self.config)
+            result = job.run_claude(self.repository, self.pull, self.root, {**self.config, **config})
+        return result, [call.args[0].strip() for call in log.call_args_list]
+
+    def test_the_log_shows_a_running_session(self) -> None:
+        events = [
+            {"type": "system", "subtype": "init"},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Round 1\nstarts."}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "git push"}},
+                {"type": "tool_use", "name": "Read", "input": {"file_path": "a"}},
+            ]}},
+            {"type": "user", "message": {"content": "output"}},
+            {"type": "result", "result": "Outcome: ready", "is_error": False},
+        ]  # fmt: skip
+        (self.root / "events").write_text("a warning\n" + "\n".join(map(json.dumps, events)) + "\n")
+        result, log = self.run_fake_claude("cat > prompt; cat events")
+        self.assertEqual(result, (True, "Outcome: ready"))
+        self.assertEqual(log, ["a warning", "Round 1 starts.", "$ git push", "claude exited with 0"])
+        self.assertIn("#7 of me/repo", (self.root / "prompt").read_text())
+
+    def test_a_session_that_ends_at_once_fails(self) -> None:
+        result, _ = self.run_fake_claude("echo not logged in; exit 1")
+        self.assertEqual(result, (False, "not logged in"))
+
+    def test_timeout_stops_what_the_session_started(self) -> None:
+        (ended, message), _ = self.run_fake_claude(
+            "trap '' TERM\nsleep 60 &\necho $! > pid\nwait\nsleep 60\n", session_timeout_minutes=0.01
+        )
         self.assertFalse(ended)
         self.assertIn("stopped after", message)
-        state = subprocess.run(
-            ["ps", "-o", "stat=", "-p", (self.root / "pid").read_text().strip()], capture_output=True, text=True
-        ).stdout.strip()
+        self.assert_child_is_gone()
+
+    def test_ending_the_job_stops_the_session(self) -> None:
+        with self.assertRaises(SystemExit), mock.patch.object(job, "progress", side_effect=SystemExit):
+            self.run_fake_claude("sleep 60 &\necho $! > pid\necho started\nwait\n")
+        self.assert_child_is_gone()
+
+    def assert_child_is_gone(self) -> None:
+        child = (self.root / "pid").read_text().strip()
+        state = subprocess.run(["ps", "-o", "stat=", "-p", child], capture_output=True, text=True).stdout.strip()
         self.assertTrue(state == "" or state.startswith("Z"), state)
 
     def test_git_uses_https_for_github(self) -> None:

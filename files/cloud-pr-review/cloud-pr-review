@@ -27,6 +27,8 @@ notice says so, once per head commit.
 The job removes a worktree it made once the pull request is closed, and only
 when nothing in it would be lost.
 
+The log shows the commands a session runs and what it says between them.
+
 --dry-run prints which draft is next and changes nothing.
 
 macOS's own Python 3.9 runs this file, so it uses no newer syntax.
@@ -42,13 +44,16 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 COMMAND_TIMEOUT_SECONDS = 300
-# Telegram notices in mpereira-org hold at most 500 characters.
-OUTCOME_LIMIT_CHARACTERS = 200
+# For the log and the notice, which holds at most 500 characters in all.
+LINE_LIMIT_CHARACTERS = 200
+# launchd kills a job 20 seconds after it asks it to end.
+STOP_GRACE_SECONDS = 5
 
 PROMPT = """\
 A job on the user's Mac started you to take pull request #{number} of {repository} through its review. The user set this job \
@@ -211,7 +216,8 @@ def run_claude(repository: dict, pull: dict, worktree: Path, config: dict) -> tu
         "--permission-mode", "auto",
         "--model", config["model"],
         "--name", f"Review {repository['name'].split('/')[1]}#{number}",
-        "--output-format", "json",
+        # One JSON object a line, as the session goes. It needs --verbose.
+        "--output-format", "stream-json", "--verbose",
     ]  # fmt: skip
     hour = str(60 * 60 * 1000)
     environment = {**os.environ, "BASH_DEFAULT_TIMEOUT_MS": hour, "BASH_MAX_TIMEOUT_MS": hour}
@@ -226,35 +232,87 @@ def run_claude(repository: dict, pull: dict, worktree: Path, config: dict) -> tu
         # A group of its own, so that a timeout also stops what the session started.
         start_new_session=True,
     )
+    timed_out = threading.Event()
+
+    def stop() -> None:
+        for stop_signal in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, stop_signal)
+            except ProcessLookupError:
+                return
+            time.sleep(STOP_GRACE_SECONDS)
+
+    def time_out() -> None:
+        timed_out.set()
+        stop()
+
+    timer = threading.Timer(config["session_timeout_minutes"] * 60, time_out)
+    timer.daemon = True
+    timer.start()
+    last = ""
     try:
-        output, _ = process.communicate(prompt, timeout=config["session_timeout_minutes"] * 60)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGTERM)
         try:
-            process.communicate(timeout=30)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+            process.stdin.write(prompt)
+            process.stdin.close()
+        except BrokenPipeError:
+            pass  # It ended at once. Its output says why.
+        for line in process.stdout:
+            if line.strip():
+                last = line.strip()
+                for text in progress(last):
+                    log(f"  {text}")
+        process.wait()
+    except BaseException:
+        # Unloading the LaunchAgent ends this script, and the session is in a group
+        # of its own: left running, it would work beside the next one.
+        stop()
+        raise
+    finally:
+        timer.cancel()
+        process.stdout.close()
+    if timed_out.is_set():
         return False, f"Outcome: stopped after {config['session_timeout_minutes']} minutes"
-    log(f"claude exited with {process.returncode}: {output.strip()}")
-    return read_result(process.returncode, output)
+    log(f"claude exited with {process.returncode}")
+    return read_result(process.returncode, last)
 
 
-def read_result(returncode: int, output: str) -> tuple[bool, str]:
-    # Warnings can come before the result, which is the last line.
-    lines = output.strip().splitlines()
+def progress(line: str) -> list[str]:
+    """What the log shows of one line of the session's output."""
     try:
-        result = json.loads(lines[-1])
+        event = json.loads(line)
+        kind = event["type"]
+    except (ValueError, TypeError, KeyError):
+        return [shorten(line)]
+    if kind == "system" and event.get("subtype") == "permission_denied":
+        return [shorten(f"refused: {json.dumps(event)}")]
+    if kind != "assistant":
+        return []
+    shown = []
+    for block in event["message"]["content"]:
+        if block["type"] == "text" and block["text"].strip():
+            shown.append(shorten(block["text"]))
+        elif block["type"] == "tool_use" and block["name"] == "Bash":
+            shown.append(shorten(f"$ {block['input'].get('command', '')}"))
+    return shown
+
+
+def shorten(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= LINE_LIMIT_CHARACTERS else text[: LINE_LIMIT_CHARACTERS - 3] + "..."
+
+
+def read_result(returncode: int, last_line: str) -> tuple[bool, str]:
+    try:
+        result = json.loads(last_line)
         message, failed = str(result.get("result") or ""), bool(result.get("is_error"))
-    except (IndexError, ValueError, AttributeError):
-        message, failed = lines[-1] if lines else "", True
+    except (ValueError, AttributeError):
+        message, failed = last_line, True
     return returncode == 0 and not failed, message
 
 
 def outcome(message: str) -> str:
     found = re.findall(r"^\W*Outcome:\W*(.+?)\W*$", message, re.MULTILINE)
-    text = found[-1] if found else (message.strip().splitlines() or ["the session said nothing"])[-1]
-    return text if len(text) <= OUTCOME_LIMIT_CHARACTERS else text[: OUTCOME_LIMIT_CHARACTERS - 3] + "..."
+    return shorten(found[-1] if found else (message.strip().splitlines() or ["the session said nothing"])[-1])
 
 
 def send_notice(repository: dict, pull: dict, message: str, worktree: str) -> None:
@@ -348,6 +406,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="print which draft is next and change nothing")
     arguments = parser.parse_args()
     config = json.loads(arguments.config.read_text())
+    # An exception, so that a running session is stopped too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     use_https_for_github(os.environ)
     state_directory = Path(config["state_directory"])
     state_file = state_directory / "state.json"
