@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Change it in templates/org.mpereira.cloud-pr-review.plist.j2 in macbook-playbook, not in place. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{ cloud_pr_review_label }}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ cloud_pr_review_bin }}</string>
+    <string>--config</string>
+    <string>{{ cloud_pr_review_config_file }}</string>
+  </array>
+  <!-- launchd starts no second run while one is at work, and none while the Mac sleeps. -->
+  <key>StartInterval</key>
+  <integer>{{ cloud_pr_review_interval_seconds }}</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- The PATH of a login shell (tasks/home.yml). launchd reads no shell profile. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ homebrew_prefix }}/opt/make/libexec/gnubin:{{ homebrew_prefix }}/opt/rustup/bin:{{ home_directory }}/.local/share/mise/shims:{{ home_directory }}/.local/bin:{{ homebrew_prefix }}/bin:{{ homebrew_prefix }}/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>{{ cloud_pr_review_config.state_directory }}/log</string>
+  <key>StandardErrorPath</key>
+  <string>{{ cloud_pr_review_config.state_directory }}/log</string>
+</dict>
+</plist>

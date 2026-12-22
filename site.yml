@@ -56,6 +56,11 @@
       ansible.builtin.import_tasks: tasks/backup.yml
       tags: [backup]
 
+    # After the Mac settings too: it runs only on the Mac that has a given name.
+    - name: Reviews of cloud pull requests
+      ansible.builtin.import_tasks: tasks/cloud_pr_review.yml
+      tags: [cloud-pr-review]
+
   handlers:
     - name: Restart the Dock
       ansible.builtin.command: /usr/bin/killall Dock
@@ -106,3 +111,22 @@
       ansible.builtin.command:
         argv: ["{{ homebrew_prefix }}/bin/gpgconf", --kill, gpg-agent]
       changed_when: true
+
+    # Unloading it stops a review that is running. The job takes it up again.
+    - name: Unload the review job
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts.user_uid }}/{{ cloud_pr_review_label }}"]
+      register: cloud_pr_review_bootout
+      failed_when: false
+      changed_when: cloud_pr_review_bootout.rc == 0
+      listen: Reload the review job
+
+    - name: Load the review job
+      ansible.builtin.command:
+        argv:
+          - /bin/launchctl
+          - bootstrap
+          - "gui/{{ ansible_facts.user_uid }}"
+          - "{{ home_directory }}/Library/LaunchAgents/{{ cloud_pr_review_label }}.plist"
+      changed_when: true
+      listen: Reload the review job

@@ -1,0 +1,44 @@
+---
+# The job that reviews the draft pull requests of cloud threads: see the top of
+# files/cloud-pr-review/cloud-pr-review. It runs on one Mac only, because two
+# would review the same draft.
+
+- name: Read this Mac's host name
+  ansible.builtin.command:
+    argv: [/usr/sbin/scutil, --get, HostName]
+  register: cloud_pr_review_host_name
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install the review job
+  when: cloud_pr_review_host_name.stdout == cloud_pr_review_host
+  block:
+    - name: Create the job's folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ cloud_pr_review_bin | dirname }}"
+        - "{{ cloud_pr_review_config_file | dirname }}"
+        - "{{ cloud_pr_review_config.state_directory }}"
+
+    - name: Install the job's script
+      ansible.builtin.copy:
+        src: cloud-pr-review/cloud-pr-review
+        dest: "{{ cloud_pr_review_bin }}"
+        mode: "0755"
+
+    - name: Install the job's settings
+      ansible.builtin.copy:
+        content: "{{ cloud_pr_review_config | to_nice_json(indent=2) }}\n"
+        dest: "{{ cloud_pr_review_config_file }}"
+        mode: "0644"
+
+    - name: Install the job's LaunchAgent
+      ansible.builtin.template:
+        src: org.mpereira.cloud-pr-review.plist.j2
+        dest: "{{ home_directory }}/Library/LaunchAgents/{{ cloud_pr_review_label }}.plist"
+        mode: "0644"
+      notify: Reload the review job
