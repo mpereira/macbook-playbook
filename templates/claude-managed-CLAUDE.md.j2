@@ -28,6 +28,18 @@ call for the forms above and run the command again on its own. Don't ask the
 user to change the sandbox settings or to run the command for you until you
 have done that.
 
+# Git commands that change `.claude`
+
+The sandbox refuses every write to some paths in a repository, such as
+`.claude/skills`, `.claude/settings.json` and `.mcp.json`, and no setting
+allows them. A `git rebase`, `git switch`, `git merge` or `git reset --hard`
+that adds, changes or removes one of them fails with "Operation not
+permitted". Use a command from the list above that does the same work:
+
+- To rebase onto a branch: `git pull --rebase origin <branch>`.
+- To merge a branch: `git pull --no-rebase origin <branch>`.
+- To check out another branch or commit: `git worktree add`, in a new folder.
+
 # Hosts that sandboxed commands reach
 
 Sandboxed commands reach only the hosts that builds and package managers need.

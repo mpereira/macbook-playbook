@@ -238,6 +238,74 @@ class JobTest(unittest.TestCase):
         ).stdout.strip()  # fmt: skip
         self.assertEqual(url, "https://github.com/me/repo.git")
 
+    def prepare(self) -> tuple[Path, list[str]]:
+        with mock.patch.object(job, "log") as log:
+            worktree = job.prepare_worktree(self.repository, self.pull, self.config)
+        return worktree, [call.args[0] for call in log.call_args_list]
+
+    def force_push(self) -> str:
+        """Replace the branch on the remote with a commit that adds a protected path."""
+        origin = self.root / "origin"
+        git(origin, "checkout", "-q", "-B", "claude/project-thread-a", "main")
+        skill = origin / ".claude/skills/verify"
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text("skill")
+        git(origin, "add", ".")
+        git(origin, "commit", "-q", "-m", "rebased")
+        git(origin, "checkout", "-q", "main")
+        return git(origin, "rev-parse", "claude/project-thread-a")
+
+    def test_an_old_worktree_moves_to_the_new_head(self) -> None:
+        worktree, _ = self.prepare()
+        newest = self.force_push()
+        self.prepare()
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), newest)
+        self.assertTrue((worktree / ".claude/skills/verify").exists())
+        self.assertEqual(git(worktree, "status", "--porcelain"), "")
+
+    def test_pushed_commits_give_way_to_a_force_push(self) -> None:
+        worktree, _ = self.prepare()
+        git(worktree, "commit", "-q", "--allow-empty", "-m", "a fix")
+        git(worktree, "push", "-q", "origin", "claude/project-thread-a")
+        newest = self.force_push()
+        self.prepare()
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), newest)
+
+    def test_work_in_an_old_worktree_stays(self) -> None:
+        worktree, _ = self.prepare()
+        skill = worktree / ".claude/skills/verify"
+        newest = self.force_push()
+
+        git(worktree, "commit", "-q", "--allow-empty", "-m", "not pushed")
+        local = git(worktree, "rev-parse", "HEAD")
+        _, logged = self.prepare()
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), local)
+        self.assertIn("never pushed", logged[0])
+        git(worktree, "reset", "-q", "--soft", "HEAD~1")
+
+        # An untracked file in the way, also when Git ignores it.
+        skill.parent.mkdir(parents=True)
+        skill.write_text("mine")
+        exclude = self.checkout / ".git/info/exclude"
+        for ignored in ("", ".claude/skills\n"):
+            exclude.write_text(ignored)
+            _, logged = self.prepare()
+            self.assertEqual(git(worktree, "rev-parse", "HEAD"), self.head)
+            self.assertEqual(skill.read_text(), "mine")
+            self.assertIn("left on its old commit", logged[0])
+        skill.unlink()
+
+        git(worktree, "checkout", "-q", "--detach")
+        _, logged = self.prepare()
+        self.assertIn("isn't on", logged[0])
+        git(worktree, "checkout", "-q", "claude/project-thread-a")
+
+        # A file that is in nobody's way stays through the move.
+        (worktree / "notes").write_text("round 1")
+        self.prepare()
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), newest)
+        self.assertEqual((worktree / "notes").read_text(), "round 1")
+
 
 if __name__ == "__main__":
     unittest.main()
