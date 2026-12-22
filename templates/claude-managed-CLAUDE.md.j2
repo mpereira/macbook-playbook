@@ -27,3 +27,9 @@ When one of these commands fails with "Operation not permitted", check the
 call for the forms above and run the command again on its own. Don't ask the
 user to change the sandbox settings or to run the command for you until you
 have done that.
+
+# Hosts that sandboxed commands reach
+
+Sandboxed commands reach only the hosts that builds and package managers need.
+When one can't reach another host that the task needs, run it again in auto
+mode with that host in the call's `allowed_domains`.
