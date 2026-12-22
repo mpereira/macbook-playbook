@@ -201,18 +201,6 @@ agents_ssh_key_name: Agents SSH notify
 agents_ssh_hosts: []
 
 #############################################################################
-# Agents' SSH login ########################################################
-#############################################################################
-
-# The Secretive key that coding agents log in to servers with. It must have the
-# protection level Notify, so it works without Touch ID.
-agents_ssh_key_name: Agents SSH notify
-
-# The servers, as {alias: ..., hostname: ..., user: ...}. They come from the
-# private vars. While the list is empty, nothing is written.
-agents_ssh_hosts: []
-
-#############################################################################
 # Claude Code ##############################################################
 #############################################################################
 
