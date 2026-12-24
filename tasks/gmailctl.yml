@@ -1,0 +1,31 @@
+---
+# gmailctl's login to my Gmail, so that it can change the filters. Both files
+# come from the private vault. The filters themselves aren't here: this
+# repository is public, and they name people's addresses.
+
+- name: Set up gmailctl's login
+  when:
+    - gmailctl_credentials_json_file | length > 0
+    - gmailctl_token_json_file | length > 0
+  block:
+    - name: Create gmailctl's folder
+      ansible.builtin.file:
+        path: "{{ home_directory }}/Library/Application Support/gmailctl"
+        state: directory
+        mode: "0700"
+
+    - name: Install gmailctl's OAuth client
+      ansible.builtin.copy:
+        content: "{{ gmailctl_credentials_json_file }}"
+        dest: "{{ home_directory }}/Library/Application Support/gmailctl/credentials.json"
+        mode: "0600"
+      no_log: true
+
+    # gmailctl renews the token in this file, so an existing one stays.
+    - name: Install gmailctl's OAuth token
+      ansible.builtin.copy:
+        content: "{{ gmailctl_token_json_file }}"
+        dest: "{{ home_directory }}/Library/Application Support/gmailctl/token.json"
+        mode: "0600"
+        force: false
+      no_log: true

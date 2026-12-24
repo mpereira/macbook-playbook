@@ -49,6 +49,9 @@ hostnames: {}
 # The LaunchAgent that maps Caps Lock to Control at login.
 macos_caps_lock_agent: org.mpereira.caps-lock-to-control
 
+# iCloud Drive's folder. macOS makes it when iCloud Drive is turned on.
+macos_icloud_drive: "{{ home_directory }}/Library/Mobile Documents/com~apple~CloudDocs"
+
 # The settings file of the WhatsApp app.
 macos_whatsapp_preferences: "{{ home_directory }}/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/\
   Library/Preferences/group.net.whatsapp.WhatsApp.shared.plist"
@@ -219,6 +222,15 @@ servers_ssh_key_name: GitHub SSH auth required
 # The servers, as {alias: ..., hostname: ..., user: ...}. They come from the
 # private vars. While the list is empty, nothing is written.
 servers_ssh_hosts: []
+
+#############################################################################
+# gmailctl ##################################################################
+#############################################################################
+
+# The contents of gmailctl's credentials.json and token.json. They come from
+# the private vault. While either is empty, nothing is written.
+gmailctl_credentials_json_file: ""
+gmailctl_token_json_file: ""
 
 #############################################################################
 # Claude Code ##############################################################

@@ -51,6 +51,11 @@
       ansible.builtin.import_tasks: tasks/mpd.yml
       tags: [mpd]
 
+    # After the home folder, which clones the Emacs configuration.
+    - name: Emacs's tools
+      ansible.builtin.import_tasks: tasks/emacs_tools.yml
+      tags: [emacs-tools]
+
     # Needs the agents' key in Secretive and the private vars.
     - name: Agents' SSH login
       ansible.builtin.import_tasks: tasks/agents_ssh.yml
@@ -61,6 +66,11 @@
     - name: My SSH login to the servers
       ansible.builtin.import_tasks: tasks/servers_ssh.yml
       tags: [servers-ssh]
+
+    # Needs the private vars.
+    - name: Gmailctl
+      ansible.builtin.import_tasks: tasks/gmailctl.yml
+      tags: [gmailctl]
 
     # After the Mac settings, which set the host name that the backups record.
     - name: Backups
@@ -79,6 +89,11 @@
 
     - name: Restart Finder
       ansible.builtin.command: /usr/bin/killall Finder
+      changed_when: true
+
+    # It reads where to save screenshots when it starts.
+    - name: Restart the screenshot service
+      ansible.builtin.command: /usr/bin/killall SystemUIServer
       changed_when: true
 
     - name: Restart Control Center

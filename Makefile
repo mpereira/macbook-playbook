@@ -2,7 +2,7 @@
 # uv.lock pins. `uv run` installs them into .venv when they are missing.
 UV_RUN           := uv run --frozen
 ANSIBLE_PLAYBOOK := $(UV_RUN) ansible-playbook
-PUBLIC_TAGS      := system,packages,agents,macos,home,rectangle,finicky,mpd
+PUBLIC_TAGS      := system,packages,agents,macos,home,rectangle,finicky,mpd,emacs-tools
 
 # First run on a fresh Mac: Command Line Tools, Homebrew, uv and Ansible, then the
 # public part. Asks for your password once.
