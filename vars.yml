@@ -209,6 +209,18 @@ agents_ssh_key_name: Agents SSH notify
 agents_ssh_hosts: []
 
 #############################################################################
+# My SSH login to the servers ################################################
+#############################################################################
+
+# The Secretive key I log in to servers with. It must have the protection level
+# Require Authentication, so each login asks for Touch ID.
+servers_ssh_key_name: GitHub SSH auth required
+
+# The servers, as {alias: ..., hostname: ..., user: ...}. They come from the
+# private vars. While the list is empty, nothing is written.
+servers_ssh_hosts: []
+
+#############################################################################
 # Claude Code ##############################################################
 #############################################################################
 
