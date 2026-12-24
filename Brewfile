@@ -29,6 +29,10 @@ brew "gh"
 brew "gmailctl"
 brew "krodak/tap/clickup-cli"
 
+# SSH sessions to my servers that survive sleep and a change of network.
+# mpereira-org installs mosh-server there and opens its UDP ports.
+brew "mosh"
+
 # Security: touch-id-secret needs age and age-plugin-se.
 brew "age"
 brew "age-plugin-se"
