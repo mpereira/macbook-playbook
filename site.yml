@@ -27,6 +27,11 @@
       ansible.builtin.import_tasks: tasks/macos.yml
       tags: [macos]
 
+    # After the Mac settings, which make the folder in iCloud Drive.
+    - name: Screenshots
+      ansible.builtin.import_tasks: tasks/screenshots.yml
+      tags: [screenshots]
+
     - name: Emacs
       ansible.builtin.import_tasks: tasks/emacs.yml
       tags: [emacs]
@@ -132,6 +137,35 @@
           - "{{ home_directory }}/Library/LaunchAgents/{{ macos_caps_lock_agent }}.plist"
       changed_when: true
       listen: Reload the Caps Lock agent
+
+    - name: Unload the screenshots agent
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts.user_uid }}/{{ screenshots_agent }}"]
+      register: screenshots_bootout
+      failed_when: false
+      changed_when: screenshots_bootout.rc == 0
+      listen: Reload the screenshots agent
+
+    - name: Wait until the screenshots agent is gone
+      ansible.builtin.command:
+        argv: [/bin/launchctl, print, "gui/{{ ansible_facts.user_uid }}/{{ screenshots_agent }}"]
+      register: screenshots_left
+      until: screenshots_left.rc != 0
+      retries: 10
+      delay: 1
+      changed_when: false
+      failed_when: screenshots_left.rc == 0
+      listen: Reload the screenshots agent
+
+    - name: Load the screenshots agent
+      ansible.builtin.command:
+        argv:
+          - /bin/launchctl
+          - bootstrap
+          - "gui/{{ ansible_facts.user_uid }}"
+          - "{{ home_directory }}/Library/LaunchAgents/{{ screenshots_agent }}.plist"
+      changed_when: true
+      listen: Reload the screenshots agent
 
     - name: Restart gpg-agent
       ansible.builtin.command:
