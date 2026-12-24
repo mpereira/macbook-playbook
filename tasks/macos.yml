@@ -129,12 +129,15 @@
     mode: "0700"
   when: macos_icloud.stat.exists
 
+# macOS 27 has a location of its own for each kind of capture, and saves to the
+# desktop when only the older location is set.
 - name: Save screenshots to iCloud Drive
   community.general.osx_defaults:
     domain: com.apple.screencapture
-    key: location
+    key: "{{ item }}"
     type: string
     value: "{{ macos_icloud_drive }}/Screenshots"
+  loop: [location, location-screenshot, location-screenrecording]
   when: macos_icloud.stat.exists
   notify: Restart the screenshot service
 
