@@ -1,0 +1,79 @@
+---
+# Copies each new screenshot to the clipboard too. tasks/macos.yml sets the
+# folder that macOS saves them to.
+
+- name: Look for the screenshots folder
+  ansible.builtin.stat:
+    path: "{{ macos_icloud_drive }}/Screenshots"
+  register: screenshots_folder
+
+- name: Say what the clipboard copy of screenshots needs
+  ansible.builtin.debug:
+    msg: There is no Screenshots folder in iCloud Drive. Run the macos tag, then the screenshots tag again.
+  when: not screenshots_folder.stat.exists
+
+- name: Copy new screenshots to the clipboard
+  when: screenshots_folder.stat.exists
+  block:
+    - name: Create the program's folder
+      ansible.builtin.file:
+        path: "{{ screenshots_directory }}"
+        state: directory
+        mode: "0755"
+
+    # macOS gives access to a folder to one build of a program, so it is built
+    # only when its source changes, or when the last build failed.
+    - name: Copy the program's source
+      ansible.builtin.copy:
+        src: copy-screenshots.swift
+        dest: "{{ screenshots_directory }}/copy-screenshots.swift"
+        mode: "0644"
+
+    - name: Read when the program was built
+      ansible.builtin.stat:
+        path: "{{ screenshots_directory }}/{{ item }}"
+      loop: [copy-screenshots.swift, copy-screenshots]
+      register: screenshots_files
+
+    - name: Build the program
+      ansible.builtin.command:
+        argv: [/usr/bin/swiftc, -O, -o, "{{ screenshots_directory }}/copy-screenshots", "{{ screenshots_directory }}/copy-screenshots.swift"]
+      when: >-
+        not ansible_check_mode and
+        (not screenshots_files.results[1].stat.exists or
+         screenshots_files.results[1].stat.mtime < screenshots_files.results[0].stat.mtime)
+      changed_when: true
+      notify: Reload the screenshots agent
+
+    - name: Create the LaunchAgents folder
+      ansible.builtin.file:
+        path: "{{ home_directory }}/Library/LaunchAgents"
+        state: directory
+        mode: "0755"
+
+    - name: Keep the program running
+      ansible.builtin.copy:
+        dest: "{{ home_directory }}/Library/LaunchAgents/{{ screenshots_agent }}.plist"
+        mode: "0644"
+        validate: /usr/bin/plutil -lint %s
+        content: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>Label</key>
+            <string>{{ screenshots_agent }}</string>
+            <key>ProgramArguments</key>
+            <array>
+              <string>{{ screenshots_directory }}/copy-screenshots</string>
+              <string>{{ macos_icloud_drive }}/Screenshots</string>
+            </array>
+            <key>KeepAlive</key>
+            <true/>
+            <key>ThrottleInterval</key>
+            <integer>60</integer>
+            <key>StandardErrorPath</key>
+            <string>{{ home_directory }}/Library/Logs/copy-screenshots.log</string>
+          </dict>
+          </plist>
+      notify: Reload the screenshots agent
