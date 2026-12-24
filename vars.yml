@@ -49,6 +49,10 @@ hostnames: {}
 # The LaunchAgent that maps Caps Lock to Control at login.
 macos_caps_lock_agent: org.mpereira.caps-lock-to-control
 
+# The program that copies new screenshots to the clipboard, and its LaunchAgent.
+screenshots_directory: "{{ home_directory }}/.local/share/copy-screenshots"
+screenshots_agent: org.mpereira.copy-screenshots
+
 # iCloud Drive's folder. macOS makes it when iCloud Drive is turned on.
 macos_icloud_drive: "{{ home_directory }}/Library/Mobile Documents/com~apple~CloudDocs"
 
