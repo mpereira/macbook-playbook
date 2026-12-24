@@ -1,0 +1,47 @@
+---
+# The programs that Emacs calls, such as its language servers. The Emacs
+# configuration lists them in its own mise.toml, and mise installs them.
+#
+# mise reads a mise.toml only inside its folder, and Emacs mostly edits files
+# elsewhere. The link makes it part of mise's settings for every folder. A
+# project that pins one of these tools still gets its own version.
+
+- name: Look for the tools that the Emacs configuration lists
+  ansible.builtin.stat:
+    path: "{{ home_directory }}/.emacs.d/mise.toml"
+  register: emacs_mise
+
+- name: Say how to get the list of Emacs's tools
+  ansible.builtin.debug:
+    msg: There is no ~/.emacs.d/mise.toml. Pull the Emacs configuration, then run the emacs-tools tag again.
+  when: not emacs_mise.stat.exists
+
+- name: Install the tools that the Emacs configuration lists
+  when: emacs_mise.stat.exists
+  block:
+    - name: Create the folder of mise's settings
+      ansible.builtin.file:
+        path: "{{ home_directory }}/.config/mise/conf.d"
+        state: directory
+        mode: "0755"
+
+    - name: Use Emacs's tools in every folder
+      ansible.builtin.file:
+        src: "{{ home_directory }}/.emacs.d/mise.toml"
+        dest: "{{ home_directory }}/.config/mise/conf.d/emacs.toml"
+        state: link
+
+    - name: Look for tools that aren't installed
+      ansible.builtin.command:
+        argv: ["{{ homebrew_prefix }}/bin/mise", ls, --global, --missing, --no-header]
+        chdir: "{{ home_directory }}"
+      register: emacs_missing_tools
+      changed_when: false
+      check_mode: false
+
+    - name: Install Emacs's tools
+      ansible.builtin.command:
+        argv: ["{{ homebrew_prefix }}/bin/mise", install, --yes]
+        chdir: "{{ home_directory }}"
+      when: emacs_missing_tools.stdout | trim | length > 0
+      changed_when: true

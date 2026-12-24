@@ -110,6 +110,34 @@
     value: true
   loop: [DSDontWriteNetworkStores, DSDontWriteUSBStores]
 
+# In iCloud Drive, so they are on every device and off the desktop. This is
+# Options > Save to in the screenshot toolbar (Command+Shift+5).
+- name: Look for iCloud Drive
+  ansible.builtin.stat:
+    path: "{{ macos_icloud_drive }}"
+  register: macos_icloud
+
+- name: Say how to save screenshots to iCloud Drive
+  ansible.builtin.debug:
+    msg: Screenshots stay on the desktop. Turn on iCloud Drive in System Settings, then run the macos tag again.
+  when: not macos_icloud.stat.exists
+
+- name: Create the screenshots folder in iCloud Drive
+  ansible.builtin.file:
+    path: "{{ macos_icloud_drive }}/Screenshots"
+    state: directory
+    mode: "0700"
+  when: macos_icloud.stat.exists
+
+- name: Save screenshots to iCloud Drive
+  community.general.osx_defaults:
+    domain: com.apple.screencapture
+    key: location
+    type: string
+    value: "{{ macos_icloud_drive }}/Screenshots"
+  when: macos_icloud.stat.exists
+  notify: Restart the screenshot service
+
 - name: Configure every app
   community.general.osx_defaults:
     domain: NSGlobalDomain
