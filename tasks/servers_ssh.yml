@@ -1,0 +1,59 @@
+---
+# My own login to my servers by name (ssh terra, mosh terra), with the Secretive
+# key that asks for Touch ID. Agents have a login of their own, in
+# tasks/agents_ssh.yml, and Claude Code's sandbox can't read ~/.ssh/config.d.
+
+- name: Set up my SSH login to the servers
+  when: servers_ssh_hosts | length > 0
+  block:
+    - name: Read the public keys in Secretive
+      ansible.builtin.command:
+        argv: [/usr/bin/ssh-add, -L]
+      environment:
+        SSH_AUTH_SOCK: "{{ secretive_agent_socket }}"
+      register: servers_ssh_secretive_keys
+      changed_when: false
+      # 1: the agent holds no key yet.
+      failed_when: servers_ssh_secretive_keys.rc not in [0, 1]
+      check_mode: false
+
+    # Secretive ends a public key with "<name with dashes>@secretive.<host>".
+    - name: Find my key for the servers
+      ansible.builtin.set_fact:
+        servers_ssh_public_keys: >-
+          {{ servers_ssh_secretive_keys.stdout_lines
+             | select('search', ' ' ~ (servers_ssh_key_name | replace(' ', '-') | regex_escape) ~ '@secretive[.]')
+             | list }}
+
+    - name: Require exactly one such key
+      ansible.builtin.assert:
+        that: servers_ssh_public_keys | length == 1
+        fail_msg: >-
+          Found {{ servers_ssh_public_keys | length }} keys named
+          '{{ servers_ssh_key_name }}' in Secretive. Create one with the
+          protection level Require Authentication, and put its public key on the
+          servers.
+        quiet: true
+
+    - name: Create the SSH folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ home_directory }}/.ssh"
+        - "{{ home_directory }}/.ssh/config.d"
+
+    # ssh takes the public half as IdentityFile to pick the key in the agent.
+    - name: Export the public key
+      ansible.builtin.copy:
+        content: "{{ servers_ssh_public_keys | first }}\n"
+        dest: "{{ home_directory }}/.ssh/servers.pub"
+        mode: "0644"
+
+    # tasks/home.yml makes ~/.ssh/config read this folder.
+    - name: Write the servers' SSH settings
+      ansible.builtin.template:
+        src: servers-ssh.conf.j2
+        dest: "{{ home_directory }}/.ssh/config.d/servers.conf"
+        mode: "0600"

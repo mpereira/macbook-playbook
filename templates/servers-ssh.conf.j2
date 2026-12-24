@@ -1,0 +1,14 @@
+# Written by macbook-playbook (tasks/servers_ssh.yml).
+#
+# Each block also matches the bare address, which is what an Ansible inventory
+# may name, so both log in with the same key.
+{% for host in servers_ssh_hosts %}
+
+Host {{ host.alias }} {{ host.hostname }}
+  HostName {{ host.hostname }}
+  User {{ host.user }}
+  IdentityAgent "{{ secretive_agent_socket }}"
+  IdentityFile "{{ home_directory }}/.ssh/servers.pub"
+  IdentitiesOnly yes
+  ForwardAgent no
+{% endfor %}
