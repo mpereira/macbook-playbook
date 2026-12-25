@@ -342,7 +342,7 @@ claude_sandbox_excluded_commands:
   # Codex writes its sessions to ~/.codex, and macOS won't nest its sandbox in
   # this one. Outside it, Codex sandboxes the commands it runs.
   - codex exec *
-  # The converge skill's cross-model reviews (codex exec, claude -p, agy).
+  # The converge skill's reviews (claude -p, codex exec, agy).
   - ~/.agents/skills/converge/bin/agent-review *
 
 # More commands in the claude_sandbox_excluded_commands format, for one person's
@@ -465,20 +465,22 @@ claude_managed_settings:
   # Keep the restrictions the desktop app passes to Claude Code.
   parentSettingsBehavior: merge
 
-# What Codex uses by default, in its app, its CLI and converge's reviews.
+# What Codex uses by default, in its app, its CLI and the reviews it does in
+# converge.
 codex_model: gpt-6.3-astra
 
 # The folders in files/skills.
 agent_skills: [asd-ste100, brief, build, converge, review]
 
 # ~/.agents/converge.json: which models review whose work in converge's review
-# rounds, and what to fall back to. A task can override them.
+# rounds, and what to fall back to. Claude reviews everything, Claude's own work
+# included, in a headless session of its own. A task can override them.
 agent_review_defaults:
   default_reviewers_by_author:
-    claude: [codex, gemini]
-    gemini: [codex, claude]
-    codex: [gemini, claude]
+    claude: [claude, codex]
+    gemini: [claude, codex]
+    codex: [claude, gemini]
   providers:
     codex: {model: "{{ codex_model }}", effort: high}
-    claude: {model: claude-opus-5-5, effort: high}
+    claude: {model: claude-opus-5-6, effort: high}
     gemini: {model: gemini-4-neon-high, effort: null}

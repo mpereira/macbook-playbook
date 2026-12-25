@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one round of cross-model review, non-interactively, with a structured verdict.
+"""Run one round of agent review, non-interactively, with a structured verdict.
 
     agent-review --mode plan --input PLAN.md --round 1 --out DIR [--author claude] [--reviewer codex]
     agent-review --mode code --base origin/main --round 2 --out DIR --reply reply-1.md [--author claude]
@@ -59,18 +59,18 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = SKILL_DIR / "schema" / "review.json"
 DEFAULT_CONFIG_PATH = Path.home() / ".agents" / "converge.json"
 
-PROVIDERS = ("codex", "claude", "gemini")
+PROVIDERS = ("claude", "codex", "gemini")
 LENSES = ("general", "skeptic", "architect", "minimalist")
 
 BUILTIN_CONFIG: dict[str, object] = {
     "default_reviewers_by_author": {
-        "claude": ["codex", "gemini"],
-        "gemini": ["codex", "claude"],
-        "codex": ["gemini", "claude"],
+        "claude": ["claude", "codex"],
+        "gemini": ["claude", "codex"],
+        "codex": ["claude", "gemini"],
     },
     "providers": {
         "codex": {"model": "gpt-6.3-astra", "effort": "high"},
-        "claude": {"model": "claude-opus-5-5", "effort": "high"},
+        "claude": {"model": "claude-opus-5-6", "effort": "high"},
         "gemini": {"model": "gemini-4-neon-high", "effort": None},
     },
 }
@@ -576,7 +576,12 @@ def run_claude(
     if session_id:
         cmd += ["--resume", session_id]
 
-    proc = subprocess.run(cmd, input=prompt, cwd=workdir, capture_output=True, text=True, check=False)
+    # The author may be Claude too, and saves notes to the project's memory. The
+    # reviewer must not read them.
+    env = {**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    proc = subprocess.run(
+        cmd, input=prompt, cwd=workdir, env=env, capture_output=True, text=True, check=False
+    )
     combined = proc.stdout + ("\n" + proc.stderr if proc.stderr else "")
     log_path.write_text(combined, encoding="utf-8")
 
@@ -781,7 +786,7 @@ class SelfTest(unittest.TestCase):
                 no_fallback=False,
                 config=BUILTIN_CONFIG,
             ),
-            [("codex", None), ("gemini", None)],
+            [("claude", None), ("codex", None), ("gemini", None)],
         )
         self.assertEqual(
             build_candidate_chain(
@@ -792,7 +797,7 @@ class SelfTest(unittest.TestCase):
                 no_fallback=False,
                 config=BUILTIN_CONFIG,
             ),
-            [("gemini", None), ("claude", None)],
+            [("claude", None), ("gemini", None)],
         )
         self.assertEqual(
             build_candidate_chain(
@@ -803,7 +808,18 @@ class SelfTest(unittest.TestCase):
                 no_fallback=False,
                 config=BUILTIN_CONFIG,
             ),
-            [("codex", None), ("claude", None)],
+            [("claude", None), ("codex", None)],
+        )
+        self.assertEqual(
+            build_candidate_chain(
+                author=None,
+                reviewer_spec=None,
+                model_override=None,
+                fallback_csv=None,
+                no_fallback=False,
+                config=BUILTIN_CONFIG,
+            ),
+            [("claude", None), ("codex", None), ("gemini", None)],
         )
 
     def test_explicit_reviewer_with_model_and_fallback(self) -> None:
@@ -815,7 +831,7 @@ class SelfTest(unittest.TestCase):
             no_fallback=False,
             config=BUILTIN_CONFIG,
         )
-        self.assertEqual(chain, [("gemini", "gemini-4-neon-xhigh"), ("codex", None)])
+        self.assertEqual(chain, [("gemini", "gemini-4-neon-xhigh"), ("codex", None), ("claude", None)])
 
     def test_fallback_error_classification(self) -> None:
         for msg in (
@@ -1065,7 +1081,7 @@ class SelfTest(unittest.TestCase):
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run one round of cross-model review.")
+    ap = argparse.ArgumentParser(description="Run one round of agent review.")
     ap.add_argument("--mode", choices=("plan", "code"))
     ap.add_argument("--input", type=Path, help="plan file path (for --mode plan)")
     ap.add_argument("--base", help="base git ref (for --mode code)")

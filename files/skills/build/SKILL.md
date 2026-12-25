@@ -1,12 +1,12 @@
 ---
 name: build
-description: 'Implement a feature and loop with a cross-model reviewer until the code converges. Resolves open questions first, implements, runs fresh repo validation commands, then reviews the diff with another model family until no blocking findings remain. Use when the user says build, build it, implement this, ship this, or hands over a plan produced by /brief.'
+description: 'Implement a feature and loop with a separate reviewer session until the code converges. Resolves open questions first, implements, runs fresh repo validation commands, then has the diff reviewed until no blocking findings remain. Use when the user says build, build it, implement this, ship this, or hands over a plan produced by /brief.'
 ---
 
 # Build
 
-Phase two. Implement, validate on the exact tree, then let another model family
-try to break it before a human sees it.
+Phase two. Implement, validate on the exact tree, then let a separate reviewer
+session try to break it before a human sees it.
 
 Order: **plan -> questions -> implement -> validate -> loop -> ship or report**.
 
@@ -61,11 +61,11 @@ branch.
 Run the repo's own checks on the exact working tree: formatter, linter, type
 checker, and scoped tests. Never rely on a test result from an earlier edit.
 
-This is the cheap gate. A cross-model review round costs real time and tokens,
+This is the cheap gate. A review round costs real time and tokens,
 and local tooling catches syntax, lint, and type errors in seconds. Never open
 a review round on code that fails local validation.
 
-## 6. Loop with a cross-model reviewer
+## 6. Loop with a reviewer
 
 Follow the `converge` skill in code mode, passing your own provider as
 `--author`:
