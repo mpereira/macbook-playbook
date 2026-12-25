@@ -59,7 +59,7 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = SKILL_DIR / "schema" / "review.json"
 DEFAULT_CONFIG_PATH = Path.home() / ".agents" / "converge.json"
 
-PROVIDERS = ("codex", "claude", "gemini")
+PROVIDERS = ("claude", "codex", "gemini")
 LENSES = ("general", "skeptic", "architect", "minimalist")
 
 BUILTIN_CONFIG: dict[str, object] = {
@@ -576,7 +576,12 @@ def run_claude(
     if session_id:
         cmd += ["--resume", session_id]
 
-    proc = subprocess.run(cmd, input=prompt, cwd=workdir, capture_output=True, text=True, check=False)
+    # The author may be Claude too, and saves notes to the project's memory. The
+    # reviewer must not read them.
+    env = {**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    proc = subprocess.run(
+        cmd, input=prompt, cwd=workdir, env=env, capture_output=True, text=True, check=False
+    )
     combined = proc.stdout + ("\n" + proc.stderr if proc.stderr else "")
     log_path.write_text(combined, encoding="utf-8")
 
@@ -804,6 +809,17 @@ class SelfTest(unittest.TestCase):
                 config=BUILTIN_CONFIG,
             ),
             [("claude", None), ("codex", None)],
+        )
+        self.assertEqual(
+            build_candidate_chain(
+                author=None,
+                reviewer_spec=None,
+                model_override=None,
+                fallback_csv=None,
+                no_fallback=False,
+                config=BUILTIN_CONFIG,
+            ),
+            [("claude", None), ("codex", None), ("gemini", None)],
         )
 
     def test_explicit_reviewer_with_model_and_fallback(self) -> None:
