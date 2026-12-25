@@ -1,36 +1,38 @@
 ---
 name: converge
-description: 'Run an automated cross-model review loop across Claude, Codex, and Gemini (agy) until a plan or code change converges, instead of the human copy-pasting between agents. Use when the user says converge, review loop, run it past Codex/Claude/Gemini, get another agent to review this, iterate with the reviewer, or asks for a second model to check a plan or diff before it ships.'
+description: 'Run an automated review loop with a separate Claude, Codex, or Gemini (agy) session until a plan or code change converges, instead of the human copy-pasting between agents. Use when the user says converge, review loop, run it past Codex/Claude/Gemini, get another agent to review this, iterate with the reviewer, or asks for a second model to check a plan or diff before it ships.'
 ---
 
 # Converge
 
-A cross-model review loop. You author, another model family reviews in
-read-only mode, you verify and respond, and the loop repeats until blocking
+A review loop between two sessions. You author, a separate reviewer session
+reads in read-only mode, you verify and respond, and the loop repeats until blocking
 findings are resolved or a real disagreement needs a human call.
 
 Invoke as `/converge plan <file>` or `/converge code [base-branch]`.
 The base branch defaults to the repo's main branch named in `AGENTS.md`, or
 `git symbolic-ref refs/remotes/origin/HEAD`.
 
-## Hard cross-model rule
+## Hard independence rule
 
-**Never review your own work using a same-family subagent.** Reviews always run
-through an external headless CLI (`codex exec`, `claude -p`, or `agy -p`) via
-`bin/agent-review` in read-only mode.
+**Never review your own work in your session or with a subagent of it.** Reviews
+always run through an external headless CLI (`claude -p`, `codex exec`, or
+`agy -p`) via `bin/agent-review` in read-only mode. That session knows only the
+work, not your conversation. It may be your own model: Claude reviews Claude's
+work by default.
 
 ## Reviewer routing, models, and fallback
 
 Default review models and fallback chains live in `~/.agents/converge.json`
 (provisioned by `macbook-playbook`):
 
-- **Claude author:** defaults to `codex` (fallback `gemini`)
-- **Gemini / Antigravity author:** defaults to `codex` (fallback `claude`)
-- **Codex author:** defaults to `gemini` (fallback `claude`)
+- **Claude author:** defaults to `claude` (fallback `codex`, then `gemini`)
+- **Gemini / Antigravity author:** defaults to `claude` (fallback `codex`)
+- **Codex author:** defaults to `claude` (fallback `gemini`)
 
 Default review models:
+- `claude`: `claude-opus-5-6` (`high` effort)
 - `codex`: `gpt-6.3-astra` (`high` reasoning effort)
-- `claude`: `claude-opus-5-5` (`high` effort)
 - `gemini`: `gemini-4-neon-high` (via `agy`)
 
 When the user specifies a reviewer or model for the task, pass it explicitly:
@@ -38,7 +40,7 @@ When the user specifies a reviewer or model for the task, pass it explicitly:
 ```bash
 --reviewer gemini
 --reviewer codex:gpt-6.2-sol --effort xhigh
---reviewer claude:claude-opus-5-5 --effort high
+--reviewer claude:claude-opus-5-6 --effort xhigh
 ```
 
 If a provider is out of credits/usage, rate-limited, unauthenticated, or
@@ -50,7 +52,7 @@ records `meta.fallback_from` in `round-N.json`.
 
 Three scripts live in this skill directory:
 
-- `~/.agents/skills/converge/bin/agent-review` (cross-model runner)
+- `~/.agents/skills/converge/bin/agent-review` (review runner)
 - `~/.agents/skills/converge/bin/publish-review` (posts review round + sets `approved-by-<reviewer>`)
 - `~/.agents/skills/converge/bin/publish-reply` (posts author replies; `--author` is required)
 
@@ -176,7 +178,7 @@ before you report, and shape the commits before the ready mark.
 Per round, one compact block naming the reviewer and model from `meta`:
 
 ```text
-Round 2 (codex / gpt-6.3-astra) - revise (2 standing, 1 withdrawn)
+Round 2 (claude / claude-opus-5-6) - revise (2 standing, 1 withdrawn)
   [blocker] stale-cursor-on-retry [upheld]  services/reddit/fetch.py:88
   [major]   missing-tz-normalisation [new]  services/reddit/window.py:31
   [ok]      unbounded-retry-loop [withdrawn]

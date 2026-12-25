@@ -69,7 +69,7 @@ You are in a worktree of its branch, {branch}. An earlier session may have left 
 `git status`, `git log` and the reviews on the pull request first, and continue from there.
 
 You take over from the author. Follow AGENTS.md and the repository's pull request process from the review rounds on: \
-the review by another model, the fixes, the shaped commits, the finished body and the ready mark with its push. Use the \
+the review by a separate agent session, the fixes, the shaped commits, the finished body and the ready mark with its push. Use the \
 `review` skill in its fix stance.
 
 Stop after that push. Don't wait for the checks or the merge, whatever the process says: this job watches the checks, and \

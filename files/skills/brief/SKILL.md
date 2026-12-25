@@ -1,12 +1,12 @@
 ---
 name: brief
-description: 'Turn a rough feature request into an implementation plan that has survived cross-model review. Interviews down the decision tree, writes a vertical-slice plan, then loops with a different model family until the plan converges. Use when the user says brief, brief me, plan this, write a plan, spec this out, or asks to think through an approach before any code is written. Pairs with /build, which implements the resulting plan.'
+description: 'Turn a rough feature request into an implementation plan that has survived review by a separate agent session. Interviews down the decision tree, writes a vertical-slice plan, then loops with that reviewer until the plan converges. Use when the user says brief, brief me, plan this, write a plan, spec this out, or asks to think through an approach before any code is written. Pairs with /build, which implements the resulting plan.'
 ---
 
 # Brief
 
-Phase one of a two-phase workflow. Produce a plan that another model family has
-already tried to break. `/build` implements what comes out of this.
+Phase one of a two-phase workflow. Produce a plan that a separate reviewer session
+has already tried to break. `/build` implements what comes out of this.
 
 Order: **recon -> grill -> plan -> loop**.
 
@@ -100,10 +100,10 @@ What could make this plan wrong, and the cheapest signal that it has.
 Name real paths and symbols. A plan that says "update the API layer" cannot be
 reviewed, and the reviewer will reject it.
 
-## 4. Loop with a cross-model reviewer
+## 4. Loop with a reviewer
 
 Follow the `converge` skill in plan mode, passing your own provider as
-`--author` so the runner picks a different model family (never self-review):
+`--author` so the runner picks the reviewer (never review the plan yourself):
 
 ```bash
 OUT="$(git rev-parse --show-toplevel)/.agents/converge" && mkdir -p "$OUT"

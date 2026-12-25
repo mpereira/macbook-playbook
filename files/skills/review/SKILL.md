@@ -1,6 +1,6 @@
 ---
 name: review
-description: 'Start a cross-model review loop on existing work (the current diff, a branch, or a plan/design doc) from any session, including one that did not begin with /brief or /build. Use when the user says review this, review the diff, review this branch, start a review loop, or wants another model family to check existing work.'
+description: 'Start a review loop with a separate reviewer session on existing work (the current diff, a branch, or a plan/design doc) from any session, including one that did not begin with /brief or /build. Use when the user says review this, review the diff, review this branch, start a review loop, or wants another agent to check existing work.'
 ---
 
 # Review

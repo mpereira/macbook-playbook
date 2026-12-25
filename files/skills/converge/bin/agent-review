@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one round of cross-model review, non-interactively, with a structured verdict.
+"""Run one round of agent review, non-interactively, with a structured verdict.
 
     agent-review --mode plan --input PLAN.md --round 1 --out DIR [--author claude] [--reviewer codex]
     agent-review --mode code --base origin/main --round 2 --out DIR --reply reply-1.md [--author claude]
@@ -64,13 +64,13 @@ LENSES = ("general", "skeptic", "architect", "minimalist")
 
 BUILTIN_CONFIG: dict[str, object] = {
     "default_reviewers_by_author": {
-        "claude": ["codex", "gemini"],
-        "gemini": ["codex", "claude"],
-        "codex": ["gemini", "claude"],
+        "claude": ["claude", "codex"],
+        "gemini": ["claude", "codex"],
+        "codex": ["claude", "gemini"],
     },
     "providers": {
         "codex": {"model": "gpt-6.3-astra", "effort": "high"},
-        "claude": {"model": "claude-opus-5-5", "effort": "high"},
+        "claude": {"model": "claude-opus-5-6", "effort": "high"},
         "gemini": {"model": "gemini-4-neon-high", "effort": None},
     },
 }
@@ -781,7 +781,7 @@ class SelfTest(unittest.TestCase):
                 no_fallback=False,
                 config=BUILTIN_CONFIG,
             ),
-            [("codex", None), ("gemini", None)],
+            [("claude", None), ("codex", None), ("gemini", None)],
         )
         self.assertEqual(
             build_candidate_chain(
@@ -792,7 +792,7 @@ class SelfTest(unittest.TestCase):
                 no_fallback=False,
                 config=BUILTIN_CONFIG,
             ),
-            [("gemini", None), ("claude", None)],
+            [("claude", None), ("gemini", None)],
         )
         self.assertEqual(
             build_candidate_chain(
@@ -803,7 +803,7 @@ class SelfTest(unittest.TestCase):
                 no_fallback=False,
                 config=BUILTIN_CONFIG,
             ),
-            [("codex", None), ("claude", None)],
+            [("claude", None), ("codex", None)],
         )
 
     def test_explicit_reviewer_with_model_and_fallback(self) -> None:
@@ -815,7 +815,7 @@ class SelfTest(unittest.TestCase):
             no_fallback=False,
             config=BUILTIN_CONFIG,
         )
-        self.assertEqual(chain, [("gemini", "gemini-4-neon-xhigh"), ("codex", None)])
+        self.assertEqual(chain, [("gemini", "gemini-4-neon-xhigh"), ("codex", None), ("claude", None)])
 
     def test_fallback_error_classification(self) -> None:
         for msg in (
@@ -1065,7 +1065,7 @@ class SelfTest(unittest.TestCase):
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run one round of cross-model review.")
+    ap = argparse.ArgumentParser(description="Run one round of agent review.")
     ap.add_argument("--mode", choices=("plan", "code"))
     ap.add_argument("--input", type=Path, help="plan file path (for --mode plan)")
     ap.add_argument("--base", help="base git ref (for --mode code)")
