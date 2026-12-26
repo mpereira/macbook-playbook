@@ -87,6 +87,11 @@
       ansible.builtin.import_tasks: tasks/cloud_pr_review.yml
       tags: [cloud-pr-review]
 
+    # Needs the private vars, and the agents' environment file that they name.
+    - name: Vector
+      ansible.builtin.import_tasks: tasks/vector.yml
+      tags: [vector]
+
   handlers:
     - name: Restart the Dock
       ansible.builtin.command: /usr/bin/killall Dock
@@ -190,3 +195,33 @@
           - "{{ home_directory }}/Library/LaunchAgents/{{ cloud_pr_review_label }}.plist"
       changed_when: true
       listen: Reload the review job
+
+    - name: Unload Vector
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts.user_uid }}/{{ mac_vector_agent }}"]
+      register: mac_vector_bootout
+      failed_when: false
+      changed_when: mac_vector_bootout.rc == 0
+      listen: Reload Vector
+
+    # It first sends what it holds.
+    - name: Wait until Vector is gone
+      ansible.builtin.command:
+        argv: [/bin/launchctl, print, "gui/{{ ansible_facts.user_uid }}/{{ mac_vector_agent }}"]
+      register: mac_vector_left
+      until: mac_vector_left.rc != 0
+      retries: 70
+      delay: 1
+      changed_when: false
+      failed_when: mac_vector_left.rc == 0
+      listen: Reload Vector
+
+    - name: Load Vector
+      ansible.builtin.command:
+        argv:
+          - /bin/launchctl
+          - bootstrap
+          - "gui/{{ ansible_facts.user_uid }}"
+          - "{{ home_directory }}/Library/LaunchAgents/{{ mac_vector_agent }}.plist"
+      changed_when: true
+      listen: Reload Vector

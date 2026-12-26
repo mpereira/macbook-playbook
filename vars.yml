@@ -134,6 +134,27 @@ emacs_declared_extensions: [clj, cljs, cljc, bb, toml, conf, env, rs, tsx]
 touch_id_secret_idle_timeout_seconds: 60
 
 #############################################################################
+# Vector ###################################################################
+#############################################################################
+
+# Where Vector sends this Mac's load and the agents' heavy local jobs. Private
+# vars set it. While it is empty, Vector is not installed.
+#
+#   mac_vector:
+#     url: https://monitor.example.org/mac
+#     token_file: "{{ home_directory }}/.agents/example.env"   # lines like NAME='value'
+#     token_variable: MONITOR_TOKEN
+#     jobs: /private/tmp/example/jobs/*.jsonl   # a line of JSON for each start and end
+#     interval_seconds: 15   # between two readings of the load
+mac_vector: {}
+
+# The checksum is in the release's vector-<version>-SHA256SUMS.
+mac_vector_version: 0.64.0
+mac_vector_sha256: 2a17942206bbcf349865a92fe89765eaf2db1c106058d9b46754e23c0e74d68a
+mac_vector_directory: "{{ home_directory }}/.local/share/vector"
+mac_vector_agent: org.mpereira.vector
+
+#############################################################################
 # Reviews of cloud pull requests ###########################################
 #############################################################################
 

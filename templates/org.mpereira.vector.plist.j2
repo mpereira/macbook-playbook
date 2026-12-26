@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Change it in templates/org.mpereira.vector.plist.j2 in macbook-playbook, not in place. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{ mac_vector_agent }}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ mac_vector_directory }}/{{ mac_vector_version }}/bin/vector</string>
+    <string>--config</string>
+    <string>{{ mac_vector_directory }}/vector.yaml</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>VECTOR_LOG</key>
+    <string>warn</string>
+  </dict>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <!-- macOS lets the work of other programs go first. -->
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>{{ home_directory }}/Library/Logs/vector.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{ home_directory }}/Library/Logs/vector.log</string>
+</dict>
+</plist>
