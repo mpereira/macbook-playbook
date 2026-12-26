@@ -489,3 +489,8 @@ agent_review_defaults:
     codex: {model: "{{ codex_model }}", effort: high}
     claude: {model: claude-opus-5-5, effort: high}
     gemini: {model: gemini-4-neon-high, effort: null}
+  rounds: "{{ agent_review_rounds }}"
+# Where agent-review sends a line about each round: url, token_variable (the
+# environment variable with the token) and timeout_seconds. Private vars set it.
+# While it is empty, nothing is sent.
+agent_review_rounds: {}

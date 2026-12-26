@@ -36,12 +36,19 @@ in its prompt, because agy runs shell commands in a terminal sandbox that reads
 nothing outside the workspace, and a linked worktree keeps its git directory in
 the main checkout. There git fails with "gitfile does not point to a valid
 repository".
+
+The round file has the start and the end of the round as `meta.started_at` and
+`meta.ended_at`. When the config has `rounds`, each round also goes to its `url`
+as one line of JSON, with the token in the environment variable that
+`token_variable` names, and a failed round too. A line that cannot be sent only
+prints a warning.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import errno
 import io
 import json
@@ -52,6 +59,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -748,6 +756,38 @@ def ref_exists(workdir: str, ref: str) -> bool:
     return True
 
 
+def branch_of(workdir: str) -> str:
+    """The branch of the checkout, or an empty string without one."""
+    try:
+        return git_output(workdir, "branch", "--show-current").strip()
+    except RuntimeError:
+        return ""
+
+
+def utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def send_round(rounds: dict[str, object], line: dict[str, object]) -> None:
+    """Send one line about a round, as the config's `rounds` says."""
+    try:
+        request = urllib.request.Request(
+            rounds["url"],
+            method="POST",
+            data=json.dumps(line).encode(),
+            headers={
+                "Authorization": f"Bearer {os.environ[rounds['token_variable']]}",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=rounds["timeout_seconds"]):
+            pass
+    except KeyError as error:
+        print(f"warning: the round is not sent: {error} is not set", file=sys.stderr)
+    except (OSError, ValueError) as error:
+        print(f"warning: the round is not sent: {error}", file=sys.stderr)
+
+
 def checkout_state(workdir: str) -> tuple[str, str]:
     """HEAD's SHA and the status lines of tracked files that differ from it."""
     head = git_output(workdir, "rev-parse", "HEAD").strip()
@@ -888,19 +928,25 @@ class SelfTest(unittest.TestCase):
     DIFF = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
 
     def run_main(
-        self, argv: list[str], states: list[tuple[str, str]], reviewer: str = "codex"
+        self, argv: list[str], states: list[tuple[str, str]], reviewer: str = "codex",
+        config: dict[str, object] | None = None, answer: object = None,
     ) -> tuple[int, mock.MagicMock, mock.MagicMock, mock.MagicMock, str]:
         runner = mock.MagicMock(return_value=(dict(self.APPROVAL), "sess-1", "gpt-test"))
+        if answer is not None:
+            runner.side_effect = [answer]
         state = mock.MagicMock(side_effect=states)
         self.git = mock.MagicMock(return_value=self.DIFF)
         stderr = io.StringIO()
         out_dir = str(Path(tempfile.gettempdir()) / "agent-review-self-test")
         common = ["--round", "1", "--out", out_dir, "--reviewer", reviewer, "--no-fallback",
-                  "--config", str(Path(out_dir) / "absent.json")]
+                  ]
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.dict(RUNNERS, {reviewer: runner}))
             stack.enter_context(mock.patch(f"{__name__}.checkout_state", state))
             stack.enter_context(mock.patch(f"{__name__}.git_output", self.git))
+            stack.enter_context(
+                mock.patch(f"{__name__}.load_config", return_value=config or BUILTIN_CONFIG)
+            )
             stack.enter_context(mock.patch(f"{__name__}.ref_exists", return_value=True))
             stack.enter_context(mock.patch.object(Path, "mkdir"))
             write_text = stack.enter_context(mock.patch.object(Path, "write_text"))
@@ -1063,6 +1109,52 @@ class SelfTest(unittest.TestCase):
         state.assert_not_called()
         self.assertIsNone(self.written_round(write_text)["meta"]["commit"])
 
+    ROUNDS = {"url": "https://example.com/rounds", "token_variable": "A_TOKEN", "timeout_seconds": 3}
+    FINDING = {"id": "a", "status": "new", "severity": "major", "file": "", "line": 0,
+               "title": "t", "detail": "d", "suggested_fix": ""}
+
+    def sent_round(self, answer: object) -> tuple[int, dict[str, object], mock.MagicMock]:
+        clean = (self.COMMIT_A, "")
+        environment = {"A_TOKEN": "secret", "CLAUDE_CODE_HOST_SESSION_ID": "local_1"}
+        with mock.patch.dict(os.environ, environment), mock.patch("urllib.request.urlopen") as urlopen:
+            code, _, _, write_text, _ = self.run_main(
+                ["--mode", "code", "--base", "main"], [clean, clean],
+                config=BUILTIN_CONFIG | {"rounds": self.ROUNDS}, answer=answer,
+            )
+        self.write_text = write_text
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, self.ROUNDS["url"])
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+        self.assertEqual(urlopen.call_args.kwargs, {"timeout": 3})
+        return code, json.loads(request.data), urlopen
+
+    def test_a_round_is_sent(self) -> None:
+        gone = {**self.FINDING, "id": "b", "status": "withdrawn"}
+        minor = {**self.FINDING, "id": "c", "severity": "minor"}
+        payload = {"verdict": "revise", "summary": "s", "findings": [self.FINDING, gone, minor]}
+        code, line, _ = self.sent_round((payload, "sess-1", "gpt-test"))
+        self.assertEqual(code, 0)
+        expected = {"round": 1, "mode": "code", "result": "revise", "findings": 2, "blocking": 1,
+                    "commit": self.COMMIT_A, "session": "local_1", "reviewer": "codex",
+                    "model": "gpt-test", "effort": "high", "fallback_from": None}
+        self.assertEqual({key: line.get(key) for key in expected}, expected)
+        meta = self.written_round(self.write_text)["meta"]
+        self.assertEqual([line["started_at"], line["ended_at"]], [meta["started_at"], meta["ended_at"]])
+
+    def test_a_round_without_an_answer_is_sent_as_failed(self) -> None:
+        code, line, _ = self.sent_round(ProviderUnavailableError("rate limit"))
+        self.assertEqual((code, line["result"], line["reviewer"]), (1, "failed", "codex"))
+
+    def test_a_round_that_cannot_be_sent_only_warns(self) -> None:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), mock.patch.dict(os.environ, {"A_TOKEN": "x"}):
+            with mock.patch("urllib.request.urlopen", side_effect=OSError("no route")):
+                send_round(self.ROUNDS, {})
+            del os.environ["A_TOKEN"]
+            send_round(self.ROUNDS, {})
+        self.assertEqual(stderr.getvalue().count("warning: the round is not sent"), 2)
+        self.assertNotIn("Bearer", stderr.getvalue())
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run one round of cross-model review.")
@@ -1140,6 +1232,28 @@ def main(argv: list[str] | None = None) -> int:
     prior_path = resolve_prior_round_path(args.out, args.round_num, args.tag)
 
     prior_sid = read_prior_session_id(prior_path)
+    started_at = utc_now()
+
+    def report(result: str, meta: dict[str, object], findings: list[dict[str, object]]) -> None:
+        rounds = config.get("rounds")
+        if not isinstance(rounds, dict) or not rounds:
+            return
+        standing = [f for f in findings if f.get("status") != "withdrawn"]
+        line = {
+            "started_at": started_at,
+            "ended_at": utc_now(),
+            "round": args.round_num,
+            "mode": args.mode,
+            "result": result,
+            "findings": len(standing),
+            "blocking": sum(f.get("severity") in ("blocker", "major") for f in standing),
+            "branch": branch_of(args.workdir),
+            "commit": reviewed_commit,
+            "session": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID"),
+        }
+        named = ("reviewer", "model", "effort", "fallback_from", "started_at", "ended_at")
+        send_round(rounds, line | {key: meta[key] for key in named if key in meta})
+
     failed_providers: list[str] = []
     diff_text: str | None = None
     for provider, explicit_model in candidates:
@@ -1195,6 +1309,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"fallback: {provider} failed ({error}); trying next provider", file=sys.stderr)
             failed_providers.append(provider)
             continue
+        except Exception:
+            report("failed", {"reviewer": provider, "model": model, "effort": effort}, [])
+            raise
 
         if reviewed_state is not None:
             try:
@@ -1209,6 +1326,7 @@ def main(argv: list[str] | None = None) -> int:
                     "while a round runs, then run the round again.",
                     file=sys.stderr,
                 )
+                report("failed", {"reviewer": provider, "model": model, "effort": effort}, [])
                 return 1
 
         if new_session_id:
@@ -1222,11 +1340,14 @@ def main(argv: list[str] | None = None) -> int:
             "session_id": new_session_id,
             "fallback_from": failed_providers[0] if failed_providers else None,
             "commit": reviewed_commit,
+            "started_at": started_at,
+            "ended_at": utc_now(),
         }
         out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         latest_round_pointer(args.out, args.tag).write_text(
             str(out_path.resolve()) + "\n", encoding="utf-8"
         )
+        report(str(payload["verdict"]), payload["meta"], payload["findings"])
         print(out_path)
         return 0
 
@@ -1234,6 +1355,7 @@ def main(argv: list[str] | None = None) -> int:
         f"all reviewer providers failed ({', '.join(failed_providers)})",
         file=sys.stderr,
     )
+    report("failed", {"reviewer": failed_providers[0]}, [])
     return 1
 
 
