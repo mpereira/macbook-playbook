@@ -13,6 +13,18 @@
     state: directory
     mode: "0755"
 
+# Skipped while the pool isn't mounted: a folder made then would be on the
+# internal disk, where the pool mounts.
+- name: Create the folders where agents park large files on tank
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ claude_tank_workspace_directory }}"
+    - "{{ claude_tank_workspace_directory }}/models"
+  when: claude_tank_workspace_directory | dirname is mount
+
 # mpereira-org's Rust builds move each worktree's rust/target here once the
 # folder exists (scripts/rust_target_seed.py there).
 - name: Create the folder for the Rust build output of mpereira-org's worktrees
