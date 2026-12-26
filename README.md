@@ -114,6 +114,7 @@ Each part is a tag, and its file in [`tasks/`](tasks) says why it does what it d
 | `gmailctl` | gmailctl's login to Gmail. The filters are not here, because this repository is public | |
 | `backup` | Hourly backups with restic: [`mpereira-backup`](files/mpereira-backup/README.md) | |
 | `cloud-pr-review` | Reviews the pull requests that cloud threads open, on one Mac only | |
+| `vector` | Sends this Mac's load and the agents' heavy local jobs to another machine, with [Vector](https://vector.dev) | |
 
 Tools that one project needs, such as Node or Terraform, are not here. Each project lists them in its own `mise.toml`,
 and [mise](https://mise.jdx.dev) installs them.

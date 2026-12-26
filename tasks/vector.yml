@@ -1,0 +1,59 @@
+---
+# Vector, which sends this Mac's load and the agents' heavy local jobs to
+# another machine: see templates/mac-vector.yaml.j2.
+
+- name: Say that nothing is sent
+  ansible.builtin.debug:
+    msg: The private vars do not set mac_vector, so Vector is not installed.
+  when: not mac_vector
+
+- name: Send this Mac's load and local jobs
+  when: mac_vector | length > 0
+  block:
+    - name: Create Vector's folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ mac_vector_directory }}/data"
+        - "{{ mac_vector_directory }}/{{ mac_vector_version }}"
+        - "{{ home_directory }}/Library/LaunchAgents"
+
+    - name: Download Vector
+      ansible.builtin.get_url:
+        url: "https://github.com/vectordotdev/vector/releases/download/v{{ mac_vector_version }}/\
+          vector-{{ mac_vector_version }}-arm64-apple-darwin.tar.gz"
+        dest: "{{ mac_vector_directory }}/vector-{{ mac_vector_version }}.tar.gz"
+        checksum: "sha256:{{ mac_vector_sha256 }}"
+        mode: "0644"
+      when: not ansible_check_mode   # the folder can be missing in a dry run
+
+    - name: Unpack Vector
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/tar
+          - -xzf
+          - "{{ mac_vector_directory }}/vector-{{ mac_vector_version }}.tar.gz"
+          - -C
+          - "{{ mac_vector_directory }}/{{ mac_vector_version }}"
+          - --strip-components=2
+        creates: "{{ mac_vector_directory }}/{{ mac_vector_version }}/bin/vector"
+
+    - name: Install Vector's settings
+      ansible.builtin.template:
+        src: mac-vector.yaml.j2
+        dest: "{{ mac_vector_directory }}/vector.yaml"
+        mode: "0644"
+        # Runs the tests at the end of the file too.
+        validate: "{{ mac_vector_directory }}/{{ mac_vector_version }}/bin/vector test --config-yaml %s"
+      when: not ansible_check_mode   # Vector itself can be missing in a dry run
+      notify: Reload Vector
+
+    - name: Keep Vector running
+      ansible.builtin.template:
+        src: org.mpereira.vector.plist.j2
+        dest: "{{ home_directory }}/Library/LaunchAgents/{{ mac_vector_agent }}.plist"
+        mode: "0644"
+        validate: /usr/bin/plutil -lint %s
+      notify: Reload Vector

@@ -1,0 +1,112 @@
+# Managed by macbook-playbook (templates/mac-vector.yaml.j2). Do not edit it here.
+#
+# Sends this Mac's numbers and the heavy local jobs of the agents' sessions to
+# another machine. It only reads, and listens on no port. When the other machine
+# does not answer, the lines wait on the disk.
+data_dir: {{ mac_vector_directory }}/data
+
+# The command runs when Vector starts. In the environment or the arguments of
+# Vector, any program of this user could read the token with ps.
+secret:
+  receiver:
+    type: exec
+    command:
+      - /bin/sh
+      - -c
+      - {{ ("printf '{\"token\": {\"value\": \"%s\", \"error\": null}}' \"$(sed -n \"s/^" ~ mac_vector.token_variable ~ "='\\{0,1\\}\\([^']*\\)'\\{0,1\\}$/\\1/p\" '" ~ mac_vector.token_file ~ "')\"") | to_json }}
+
+sources:
+  host:
+    type: host_metrics
+    scrape_interval_secs: {{ mac_vector.interval_seconds }}
+    collectors: [cpu, load, memory, process]
+    # The one process that holds all of OrbStack's machines and containers. macOS
+    # cannot tell them apart.
+    process: {processes: {includes: [OrbStack Helper]}}
+
+  # One line for each start and each end of a job.
+  jobs:
+    type: file
+    include: [{{ mac_vector.jobs | to_json }}]
+    fingerprint: {strategy: checksum, lines: 1}
+
+transforms:
+  host_lines:
+    type: metric_to_log
+    inputs: [host]
+
+  numbers:
+    type: remap
+    inputs: [host_lines]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      names = {
+        "cpu_seconds_total": "processor_idle_seconds",
+        "load1": "load1",
+        "memory_total_bytes": "memory_total_bytes",
+        "memory_available_bytes": "memory_available_bytes",
+        "memory_swap_used_bytes": "swap_used_bytes",
+        "process_cpu_usage": "orbstack_processors",
+        "process_memory_usage": "orbstack_memory_bytes",
+      }
+      name = get!(names, [.name])
+      if name == null || (exists(.tags.mode) && .tags.mode != "idle") { abort }
+      value = to_float!(.gauge.value || .counter.value)
+      # 100 is one processor.
+      if name == "orbstack_processors" { value = value / 100.0 }
+      . = {"kind": "number", "name": name, "value": value, "cpu": .tags.cpu, "time": .timestamp}
+
+  job_lines:
+    type: remap
+    inputs: [jobs]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      . = merge(object!(parse_json!(.message)), {"kind": "job"})
+
+sinks:
+  receiver:
+    type: http
+    inputs: [numbers, job_lines]
+    uri: {{ mac_vector.url }}
+    auth: {strategy: bearer, token: "SECRET[receiver.token]"}
+    encoding: {codec: json}
+    batch: {timeout_secs: 5, max_bytes: 500000}
+    # The smallest that Vector takes, which holds weeks. When it is full, the newest lines are lost.
+    buffer: {type: disk, max_size: 268435488, when_full: drop_newest}
+
+# The playbook runs these before it installs the file.
+{% macro metric(name, kind, value, tags={}) %}
+      - insert_at: numbers
+        type: vrl
+        source: |
+          . = {{ {'name': name, 'tags': tags, kind: {'value': value}, 'timestamp': 'T'} | to_json }}
+{% endmacro %}
+tests:
+{% for name, metric_name, kind, value, tags, expected in [
+  ('idle seconds of a processor', 'cpu_seconds_total', 'counter', 5.5, {'cpu': '3', 'mode': 'idle'}, ['processor_idle_seconds', 5.5, '3']),
+  ('a load of zero', 'load1', 'gauge', 0.0, {}, ['load1', 0.0, None]),
+  ('OrbStack on two processors', 'process_cpu_usage', 'gauge', 200.0, {'pid': '1'}, ['orbstack_processors', 2.0, None]),
+] %}
+  - name: {{ name }}
+    inputs:
+{{ metric(metric_name, kind, value, tags) }}
+    outputs:
+      - extract_from: numbers
+        conditions:
+          - {type: vrl, source: 'assert_eq!([.kind, .name, .value, .cpu], {{ (['number'] + expected) | to_json }})'}
+{% endfor %}
+  - name: numbers that nobody asked for
+    inputs:
+{{ metric('cpu_seconds_total', 'counter', 5.5, {'cpu': '3', 'mode': 'user'}) }}
+{{ metric('load5', 'gauge', 1.0) }}
+    no_outputs_from: [numbers]
+  - name: a job, and a line that is none
+    inputs:
+      - {insert_at: job_lines, type: vrl, source: '.message = s''{"id": "a", "exit": null}'''}
+      - {insert_at: job_lines, type: vrl, source: '.message = "{"'}
+    outputs:
+      - extract_from: job_lines
+        conditions:
+          - {type: vrl, source: 'assert_eq!(., {"id": "a", "exit": null, "kind": "job"})'}
