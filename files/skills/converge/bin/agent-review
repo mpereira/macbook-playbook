@@ -50,6 +50,7 @@ import argparse
 import contextlib
 import datetime
 import errno
+import http.client
 import io
 import json
 import os
@@ -784,7 +785,7 @@ def send_round(rounds: dict[str, object], line: dict[str, object]) -> None:
             pass
     except KeyError as error:
         print(f"warning: the round is not sent: {error} is not set", file=sys.stderr)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         print(f"warning: the round is not sent: {error}", file=sys.stderr)
 
 
@@ -1143,7 +1144,31 @@ class SelfTest(unittest.TestCase):
 
     def test_a_round_without_an_answer_is_sent_as_failed(self) -> None:
         code, line, _ = self.sent_round(ProviderUnavailableError("rate limit"))
-        self.assertEqual((code, line["result"], line["reviewer"]), (1, "failed", "codex"))
+        self.assertEqual(code, 1)
+        expected = {"result": "failed", "reviewer": "codex", "effort": "high",
+                    "model": BUILTIN_CONFIG["providers"]["codex"]["model"]}
+        self.assertEqual({key: line[key] for key in expected}, expected)
+
+    def test_a_round_that_ends_in_an_error_is_sent_as_failed(self) -> None:
+        with mock.patch(f"{__name__}.send_round") as send:
+            with self.assertRaises(OSError), mock.patch(
+                f"{__name__}.latest_round_pointer", side_effect=OSError("disk full")
+            ):
+                self.run_main(
+                    ["--mode", "code", "--base", "main"], [(self.COMMIT_A, "")] * 2,
+                    config=BUILTIN_CONFIG | {"rounds": self.ROUNDS},
+                )
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1]["result"], "failed")
+
+    def test_a_broken_receiver_does_not_fail_the_round(self) -> None:
+        with mock.patch("urllib.request.urlopen", side_effect=http.client.BadStatusLine("x")):
+            with mock.patch.dict(os.environ, {"A_TOKEN": "x"}):
+                code, *_ = self.run_main(
+                    ["--mode", "code", "--base", "main"], [(self.COMMIT_A, "")] * 2,
+                    config=BUILTIN_CONFIG | {"rounds": self.ROUNDS},
+                )
+        self.assertEqual(code, 0)
 
     def test_a_round_that_cannot_be_sent_only_warns(self) -> None:
         stderr = io.StringIO()
@@ -1157,6 +1182,19 @@ class SelfTest(unittest.TestCase):
 
 
 def main(argv: list[str] | None = None) -> int:
+    # What to send about the round, filled in once the round has started. Whatever
+    # ends it before its answer is saved, the line says that it failed.
+    rounds: dict[str, object] = {}
+    line: dict[str, object] = {}
+    try:
+        return run_round(argv, rounds, line)
+    finally:
+        if rounds:
+            line.setdefault("ended_at", utc_now())
+            send_round(rounds, line)
+
+
+def run_round(argv: list[str] | None, rounds: dict[str, object], line: dict[str, object]) -> int:
     ap = argparse.ArgumentParser(description="Run one round of cross-model review.")
     ap.add_argument("--mode", choices=("plan", "code"))
     ap.add_argument("--input", type=Path, help="plan file path (for --mode plan)")
@@ -1233,30 +1271,29 @@ def main(argv: list[str] | None = None) -> int:
 
     prior_sid = read_prior_session_id(prior_path)
     started_at = utc_now()
-
-    def report(result: str, meta: dict[str, object], findings: list[dict[str, object]]) -> None:
-        rounds = config.get("rounds")
-        if not isinstance(rounds, dict) or not rounds:
-            return
-        standing = [f for f in findings if f.get("status") != "withdrawn"]
-        line = {
-            "started_at": started_at,
-            "ended_at": utc_now(),
-            "round": args.round_num,
-            "mode": args.mode,
-            "result": result,
-            "findings": len(standing),
-            "blocking": sum(f.get("severity") in ("blocker", "major") for f in standing),
-            "branch": branch_of(args.workdir),
-            "commit": reviewed_commit,
-            "session": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID"),
-        }
-        named = ("reviewer", "model", "effort", "fallback_from", "started_at", "ended_at")
-        send_round(rounds, line | {key: meta[key] for key in named if key in meta})
+    rounds.update(config.get("rounds") or {})
+    line.update({
+        "started_at": started_at,
+        "round": args.round_num,
+        "mode": args.mode,
+        "result": "failed",
+        "findings": 0,
+        "blocking": 0,
+        "branch": branch_of(args.workdir) if rounds else "",
+        "commit": reviewed_commit,
+        "session": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID"),
+    })
 
     failed_providers: list[str] = []
     diff_text: str | None = None
     for provider, explicit_model in candidates:
+        model, effort = resolve_provider_settings(provider, explicit_model, args.effort, config)
+        line.update({
+            "reviewer": provider,
+            "model": model or "default",
+            "effort": effort,
+            "fallback_from": failed_providers[0] if failed_providers else None,
+        })
         if reviewed_commit and provider in DIFF_IN_PROMPT_PROVIDERS and diff_text is None:
             try:
                 diff_text = git_output(
@@ -1269,7 +1306,6 @@ def main(argv: list[str] | None = None) -> int:
             except RuntimeError as error:
                 print(error, file=sys.stderr)
                 return 1
-        model, effort = resolve_provider_settings(provider, explicit_model, args.effort, config)
         sess_path = session_file(args.out, provider, args.tag)
         existing_session = (
             sess_path.read_text(encoding="utf-8").strip()
@@ -1309,9 +1345,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"fallback: {provider} failed ({error}); trying next provider", file=sys.stderr)
             failed_providers.append(provider)
             continue
-        except Exception:
-            report("failed", {"reviewer": provider, "model": model, "effort": effort}, [])
-            raise
 
         if reviewed_state is not None:
             try:
@@ -1326,7 +1359,6 @@ def main(argv: list[str] | None = None) -> int:
                     "while a round runs, then run the round again.",
                     file=sys.stderr,
                 )
-                report("failed", {"reviewer": provider, "model": model, "effort": effort}, [])
                 return 1
 
         if new_session_id:
@@ -1347,7 +1379,14 @@ def main(argv: list[str] | None = None) -> int:
         latest_round_pointer(args.out, args.tag).write_text(
             str(out_path.resolve()) + "\n", encoding="utf-8"
         )
-        report(str(payload["verdict"]), payload["meta"], payload["findings"])
+        standing = [f for f in payload["findings"] if f.get("status") != "withdrawn"]
+        line.update({
+            "ended_at": payload["meta"]["ended_at"],
+            "model": payload["meta"]["model"],
+            "result": payload["verdict"],
+            "findings": len(standing),
+            "blocking": sum(f.get("severity") in ("blocker", "major") for f in standing),
+        })
         print(out_path)
         return 0
 
@@ -1355,7 +1394,6 @@ def main(argv: list[str] | None = None) -> int:
         f"all reviewer providers failed ({', '.join(failed_providers)})",
         file=sys.stderr,
     )
-    report("failed", {"reviewer": failed_providers[0]}, [])
     return 1
 
 
