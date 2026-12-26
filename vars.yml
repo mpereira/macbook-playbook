@@ -291,6 +291,7 @@ claude_sandbox_writable_paths:
   # run at once. It holds only lock files.
   - "/private/tmp/mpereira-rust-dev-{{ ansible_facts.user_uid }}"
   - "{{ claude_rust_targets_directory }}"
+  - "{{ claude_tank_workspace_directory }}"
 
 # Directories where sandboxed commands may use Unix sockets: the sandbox's own
 # $TMPDIR in the desktop app and the CLI (Terraform providers listen there). Not
@@ -416,6 +417,12 @@ claude_pnpm_store_directory: "{{ home_directory }}/.agents/pnpm-store"
 # that agents may write, so a build in any worktree can delete the least recently
 # used ones when all of them hold too much (scripts/rust_target_seed.py there).
 claude_rust_targets_directory: "{{ home_directory }}/Library/Caches/mpereira-org/rust-targets"
+
+# Where agents park large files that nothing uses right now, such as the model
+# files of mpereira-org's benchmarks, so they needn't be downloaded again. The
+# tank ZFS pool is spinning disks: builds and models in use stay on the fast
+# disks. Agents may write only this folder of the pool.
+claude_tank_workspace_directory: /Volumes/tank/mpereira-org-workspace
 
 claude_managed_settings:
   permissions:
