@@ -2,9 +2,9 @@
 # Vector, which sends this Mac's load and the agents' heavy local jobs to
 # another machine: see templates/mac-vector.yaml.j2.
 
-- name: Say that nothing is sent
+- name: Say that Vector is left as it is
   ansible.builtin.debug:
-    msg: The private vars do not set mac_vector, so Vector is not installed.
+    msg: The private vars do not set mac_vector. A Vector from an earlier run keeps sending.
   when: not mac_vector
 
 - name: Send this Mac's load and local jobs
@@ -56,4 +56,14 @@
         dest: "{{ home_directory }}/Library/LaunchAgents/{{ mac_vector_agent }}.plist"
         mode: "0644"
         validate: /usr/bin/plutil -lint %s
+      notify: Reload Vector
+
+    # An earlier run can have stopped before it loaded the LaunchAgent.
+    - name: Look whether Vector is loaded
+      ansible.builtin.command:
+        argv: [/bin/launchctl, print, "gui/{{ ansible_facts.user_uid }}/{{ mac_vector_agent }}"]
+      register: mac_vector_loaded
+      changed_when: mac_vector_loaded.rc != 0
+      failed_when: false
+      check_mode: false
       notify: Reload Vector

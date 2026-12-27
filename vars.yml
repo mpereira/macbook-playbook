@@ -138,7 +138,7 @@ touch_id_secret_idle_timeout_seconds: 60
 #############################################################################
 
 # Where Vector sends this Mac's load and the agents' heavy local jobs. Private
-# vars set it. While it is empty, Vector is not installed.
+# vars set it. While it is empty, the playbook leaves Vector alone.
 #
 #   mac_vector:
 #     url: https://monitor.example.org/mac
