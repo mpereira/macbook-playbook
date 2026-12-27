@@ -147,6 +147,9 @@ touch_id_secret_idle_timeout_seconds: 60
 #     jobs: /private/tmp/example/jobs/*.jsonl   # a line of JSON for each start and end
 #     interval_seconds: 15   # between two readings of the load
 mac_vector: {}
+# Commands that Vector keeps running, each a list of arguments. Every line that one
+# prints is an object of JSON, with its `kind`, and goes to the same address.
+mac_vector_commands: []
 
 # The checksum is in the release's vector-<version>-SHA256SUMS.
 mac_vector_version: 0.64.0

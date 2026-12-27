@@ -29,6 +29,16 @@ sources:
     type: file
     include: [{{ mac_vector.jobs | to_json }}]
     fingerprint: {strategy: checksum, lines: 1}
+{% for command in mac_vector_commands %}
+
+  # One that ends starts again a minute later.
+  command_{{ loop.index }}:
+    type: exec
+    mode: streaming
+    command: {{ command | to_json }}
+    include_stderr: false
+    streaming: {respawn_on_exit: true, respawn_interval_secs: 60}
+{% endfor %}
 
 transforms:
   host_lines:
@@ -59,7 +69,7 @@ transforms:
 
   job_lines:
     type: remap
-    inputs: [jobs]
+    inputs: [jobs{% for command in mac_vector_commands %}, command_{{ loop.index }}{% endfor %}]
     drop_on_abort: true
     drop_on_error: true
     source: |
