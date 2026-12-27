@@ -24,7 +24,7 @@ sources:
     # cannot tell them apart.
     process: {processes: {includes: [OrbStack Helper]}}
 
-  # One line for each start and each end of a job.
+  # One line for each start and each end of a job. A line of another kind names it.
   jobs:
     type: file
     include: [{{ mac_vector.jobs | to_json }}]
@@ -63,7 +63,7 @@ transforms:
     drop_on_abort: true
     drop_on_error: true
     source: |
-      . = merge(object!(parse_json!(.message)), {"kind": "job"})
+      . = merge({"kind": "job"}, object!(parse_json!(.message)))
 
 sinks:
   receiver:
@@ -110,3 +110,10 @@ tests:
       - extract_from: job_lines
         conditions:
           - {type: vrl, source: 'assert_eq!(., {"id": "a", "exit": null, "kind": "job"})'}
+  - name: a line that names its kind
+    inputs:
+      - {insert_at: job_lines, type: vrl, source: '.message = s''{"kind": "quiet-mode", "on": true}'''}
+    outputs:
+      - extract_from: job_lines
+        conditions:
+          - {type: vrl, source: 'assert_eq!(., {"on": true, "kind": "quiet-mode"})'}
