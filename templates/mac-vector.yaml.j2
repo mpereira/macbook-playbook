@@ -31,13 +31,13 @@ sources:
     fingerprint: {strategy: checksum, lines: 1}
 {% for command in mac_vector_commands %}
 
-  # One that ends starts again a minute later.
+  # Vector kills one that is not done when the next run is due, and at its own end.
   command_{{ loop.index }}:
     type: exec
-    mode: streaming
+    mode: scheduled
     command: {{ command | to_json }}
     include_stderr: false
-    streaming: {respawn_on_exit: true, respawn_interval_secs: 60}
+    scheduled: {exec_interval_secs: {{ mac_vector.interval_seconds }}}
 {% endfor %}
 
 transforms:
