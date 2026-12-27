@@ -137,7 +137,7 @@ touch_id_secret_idle_timeout_seconds: 60
 # Vector ###################################################################
 #############################################################################
 
-# Where Vector sends this Mac's load and the agents' heavy local jobs. Private
+# Where Vector sends this Mac's load, its disks and the agents' heavy local jobs. Private
 # vars set it. While it is empty, the playbook leaves Vector alone.
 #
 #   mac_vector:
@@ -146,6 +146,8 @@ touch_id_secret_idle_timeout_seconds: 60
 #     token_variable: MONITOR_TOKEN
 #     jobs: /private/tmp/example/jobs/*.jsonl   # a line of JSON for each start and end
 #     interval_seconds: 15   # between two readings of the load
+#     disk: disk0   # the one whose reads and writes count
+#     volumes: {Internal: /System/Volumes/Data}   # a name for each, and where it is mounted
 mac_vector: {}
 # Commands that Vector runs at each reading, each a list of arguments. One has to end
 # within `interval_seconds`. Every line that it prints is an object of JSON, with its

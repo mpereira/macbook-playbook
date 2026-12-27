@@ -19,7 +19,9 @@ sources:
   host:
     type: host_metrics
     scrape_interval_secs: {{ mac_vector.interval_seconds }}
-    collectors: [cpu, load, memory, process]
+    collectors: [cpu, load, memory, process, disk, filesystem]
+    disk: {devices: {includes: [{{ mac_vector.disk | to_json }}]}}
+    filesystem: {mountpoints: {includes: {{ mac_vector.volumes.values() | list | to_json }}}}
     # The one process that holds all of OrbStack's machines and containers. macOS
     # cannot tell them apart.
     process: {processes: {includes: [OrbStack Helper]}}
@@ -59,13 +61,19 @@ transforms:
         "memory_swap_used_bytes": "swap_used_bytes",
         "process_cpu_usage": "orbstack_processors",
         "process_memory_usage": "orbstack_memory_bytes",
+        "disk_read_bytes_total": "disk_read_bytes",
+        "disk_written_bytes_total": "disk_written_bytes",
+        "filesystem_free_bytes": "volume_free_bytes",
+        "filesystem_total_bytes": "volume_total_bytes",
       }
+      volumes = {{ dict(mac_vector.volumes.values() | zip(mac_vector.volumes.keys())) | to_json }}
       name = get!(names, [.name])
       if name == null || (exists(.tags.mode) && .tags.mode != "idle") { abort }
       value = to_float!(.gauge.value || .counter.value)
       # 100 is one processor.
       if name == "orbstack_processors" { value = value / 100.0 }
-      . = {"kind": "number", "name": name, "value": value, "cpu": .tags.cpu, "time": .timestamp}
+      volume = get(volumes, [.tags.mountpoint]) ?? null
+      . = {"kind": "number", "name": name, "value": value, "cpu": .tags.cpu, "volume": volume, "time": .timestamp}
 
   job_lines:
     type: remap
@@ -98,6 +106,7 @@ tests:
   ('idle seconds of a processor', 'cpu_seconds_total', 'counter', 5.5, {'cpu': '3', 'mode': 'idle'}, ['processor_idle_seconds', 5.5, '3']),
   ('a load of zero', 'load1', 'gauge', 0.0, {}, ['load1', 0.0, None]),
   ('OrbStack on two processors', 'process_cpu_usage', 'gauge', 200.0, {'pid': '1'}, ['orbstack_processors', 2.0, None]),
+  ('what the disk wrote', 'disk_written_bytes_total', 'counter', 7.0, {'device': mac_vector.disk}, ['disk_written_bytes', 7.0, None]),
 ] %}
   - name: {{ name }}
     inputs:
@@ -106,6 +115,15 @@ tests:
       - extract_from: numbers
         conditions:
           - {type: vrl, source: 'assert_eq!([.kind, .name, .value, .cpu], {{ (['number'] + expected) | to_json }})'}
+{% endfor %}
+{% for volume, path in mac_vector.volumes.items() %}
+  - name: {{ ('the free space of ' ~ volume) | to_json }}
+    inputs:
+{{ metric('filesystem_free_bytes', 'gauge', 9.0, {'mountpoint': path}) }}
+    outputs:
+      - extract_from: numbers
+        conditions:
+          - {type: vrl, source: 'assert_eq!([.name, .value, .volume], {{ ['volume_free_bytes', 9.0, volume] | to_json }})'}
 {% endfor %}
   - name: numbers that nobody asked for
     inputs:

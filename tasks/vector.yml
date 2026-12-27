@@ -1,5 +1,5 @@
 ---
-# Vector, which sends this Mac's load and the agents' heavy local jobs to
+# Vector, which sends this Mac's load, its disks and the agents' heavy local jobs to
 # another machine: see templates/mac-vector.yaml.j2.
 
 - name: Say that Vector is left as it is
