@@ -56,7 +56,9 @@ brew "mpc"
 # Claude.app may be installed from the website; adopt takes it over. It updates
 # itself, so --no-upgrade leaves it alone.
 cask "claude", args: { adopt: true }
-cask "claude-code"
+# The plain claude-code gets each version about a week late, and with it the
+# newest models. The two cannot be installed together.
+cask "claude-code@latest"
 cask "codex"
 cask "antigravity"
 cask "antigravity-cli"
