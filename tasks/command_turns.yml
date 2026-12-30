@@ -1,0 +1,91 @@
+---
+# Lets the builds and tests of some repositories wait for their turn in a queue, from
+# every program that starts them, and changes nothing in the repositories.
+#
+#   cargo in one of the folders ─► rustup ─► the stand-in ─► take-a-turn ─► the queue
+#   a script of a repository, by a variable in ~/.zshenv ─► take-a-turn ─► the queue
+
+- name: Say why no command takes turns
+  ansible.builtin.debug:
+    msg: The private vars do not set command_turns. What an earlier run set up stays.
+  when: not command_turns
+
+- name: Let the builds and tests of some repositories take turns
+  when: command_turns | length > 0
+  vars:
+    rustup: "{{ homebrew_prefix }}/opt/rustup/bin/rustup"
+    toolchain: "{{ command_turns_directory }}/toolchain"
+    stable: "{{ home_directory }}/.rustup/toolchains/stable-aarch64-apple-darwin"
+  block:
+    - name: Create the folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ command_turns_directory }}/bin"
+        - "{{ toolchain }}/bin"
+
+    - name: Install take-a-turn
+      ansible.builtin.template:
+        src: take-a-turn.j2
+        dest: "{{ command_turns_directory }}/bin/take-a-turn"
+        mode: "0755"
+
+    # For rustup it is a toolchain. RUSTUP_TOOLCHAIN leads all that these two start to the
+    # real one. An editor's rust-analyzer calls cargo by itself and must not wait.
+    - name: Install the stand-in for cargo
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          # Written by macbook-playbook (tasks/command_turns.yml).
+          export RUSTUP_TOOLCHAIN=stable
+          exec {{ item.command }} "$@"
+        dest: "{{ toolchain }}/bin/{{ item.name }}"
+        mode: "0755"
+      loop:
+        - name: cargo
+          command: "'{{ command_turns_directory }}/bin/take-a-turn' --cargo {{ homebrew_prefix }}/opt/rustup/bin/cargo"
+        - name: rust-analyzer
+          command: "{{ homebrew_prefix }}/opt/rustup/bin/rust-analyzer"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Take everything else from the real toolchain
+      ansible.builtin.file:
+        src: "{{ stable }}/{{ item }}"
+        dest: "{{ toolchain }}/{{ item }}"
+        state: link
+      loop: [lib, bin/rustc, bin/rustdoc, bin/rustfmt, bin/cargo-fmt, bin/cargo-clippy, bin/clippy-driver]
+
+    - name: Tell rustup about the stand-in
+      ansible.builtin.command:
+        argv: ["{{ rustup }}", toolchain, link, "{{ command_turns_toolchain }}", "{{ toolchain }}"]
+        creates: "{{ home_directory }}/.rustup/toolchains/{{ command_turns_toolchain }}"
+
+    - name: Read which folders have a toolchain of their own
+      ansible.builtin.command:
+        argv: ["{{ rustup }}", override, list]
+      register: rustup_overrides
+      changed_when: false
+      check_mode: false
+
+    # It holds for every folder below, so also for worktrees that come later.
+    - name: Use the stand-in in the folders of the repositories
+      ansible.builtin.command:
+        argv: ["{{ rustup }}", override, set, "{{ command_turns_toolchain }}", --path, "{{ item }}"]
+      loop: "{{ command_turns.folders }}"
+      when: rustup_overrides.stdout is not search('(?m)^' ~ (item | regex_escape) ~ '\s+' ~ command_turns_toolchain ~ '\s*$')
+      changed_when: true
+
+    # zsh reads this file for every command, so open sessions get it too.
+    - name: Tell the scripts of the repositories how to take a turn
+      ansible.builtin.blockinfile:
+        path: "{{ home_directory }}/.zshenv"
+        create: true
+        mode: "0644"
+        marker: "# {mark} ANSIBLE MANAGED: macbook-playbook, command turns"
+        block: |
+          {% for variable in command_turns.variables %}
+          export {{ variable }}="{{ command_turns_directory }}/bin/take-a-turn"
+          {% endfor %}
