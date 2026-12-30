@@ -161,6 +161,27 @@ mac_vector_directory: "{{ home_directory }}/.local/share/vector"
 mac_vector_agent: org.mpereira.vector
 
 #############################################################################
+# Turns for heavy commands #################################################
+#############################################################################
+
+# Repositories whose builds and tests wait for their turn in a queue, so that those of
+# several coding agents do not run at once. Private vars set it. While it is empty, the
+# playbook changes nothing.
+#
+#   command_turns:
+#     # A Python program. `--check` fails when it cannot work, `--cargo <path> ...` runs
+#     # Cargo and decides which of its commands wait, and anything else is a command.
+#     queue: "{{ home_directory }}/projects/example/queue.py"
+#     # Cargo asks the queue in these and in every folder below them.
+#     folders: ["{{ home_directory }}/projects/example"]
+#     # Set to a program that runs a command in turn, for the scripts that read them.
+#     variables: [EXAMPLE_COMMAND_PREFIX]
+command_turns: {}
+command_turns_directory: "{{ home_directory }}/.local/share/command-turns"
+# The name that rustup shows for the stand-in.
+command_turns_toolchain: takes-turns
+
+#############################################################################
 # Reviews of cloud pull requests ###########################################
 #############################################################################
 

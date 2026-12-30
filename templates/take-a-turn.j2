@@ -1,0 +1,16 @@
+#!/bin/sh
+# Written by macbook-playbook (tasks/command_turns.yml).
+# take-a-turn COMMAND [ARGUMENTS...]
+# take-a-turn --cargo PATH_OF_CARGO [ARGUMENTS...]
+# Runs the command when it has its turn in the queue. When the queue does not work, says
+# so and runs it at once.
+python={{ homebrew_prefix }}/bin/python3
+queue={{ command_turns.queue | quote }}
+
+if said=$("$python" "$queue" --check 2>&1); then
+  exec "$python" "$queue" "$@"
+fi
+echo "take-a-turn: this command does not wait for its turn, because $queue does not work:" \
+  "$(printf '%s\n' "$said" | tail -n 1)" >&2
+[ "$1" = --cargo ] && shift
+exec "$@"

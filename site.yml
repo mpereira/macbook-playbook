@@ -92,6 +92,11 @@
       ansible.builtin.import_tasks: tasks/vector.yml
       tags: [vector]
 
+    # Needs the private vars, and rustup from the packages.
+    - name: Turns for heavy commands
+      ansible.builtin.import_tasks: tasks/command_turns.yml
+      tags: [command-turns]
+
   handlers:
     - name: Restart the Dock
       ansible.builtin.command: /usr/bin/killall Dock

@@ -115,6 +115,7 @@ Each part is a tag, and its file in [`tasks/`](tasks) says why it does what it d
 | `backup` | Hourly backups with restic: [`mpereira-backup`](files/mpereira-backup/README.md) | |
 | `cloud-pr-review` | Reviews the pull requests that cloud threads open, on one Mac only | |
 | `vector` | Sends this Mac's load, its disks and the agents' heavy local jobs to another machine, with [Vector](https://vector.dev) | |
+| `command-turns` | Lets the builds and tests of some repositories wait for their turn in a queue, whichever program starts them | |
 
 Tools that one project needs, such as Node or Terraform, are not here. Each project lists them in its own `mise.toml`,
 and [mise](https://mise.jdx.dev) installs them.
