@@ -19,12 +19,14 @@
     rustup: "{{ homebrew_prefix }}/opt/rustup/bin/rustup"
     toolchain: "{{ command_turns_directory }}/toolchain"
     stable: "{{ home_directory }}/.rustup/toolchains/stable-aarch64-apple-darwin"
+    # As rustup writes them, which follows links.
+    folders: "{{ command_turns.folders | map('realpath') }}"
   block:
     # The folder itself would lose its toolchain, because the stand-in is for stable.
     - name: Look for a toolchain that a repository chose
       ansible.builtin.stat:
         path: "{{ item.0 }}/{{ item.1 }}"
-      loop: "{{ command_turns.folders | product(['rust-toolchain.toml', 'rust-toolchain']) }}"
+      loop: "{{ folders | product(['rust-toolchain.toml', 'rust-toolchain']) }}"
       register: chosen_toolchains
 
     - name: Stop for a repository that chose its toolchain
@@ -103,17 +105,18 @@
     - name: Use the stand-in in the folders of the repositories
       ansible.builtin.command:
         argv: ["{{ rustup }}", override, set, "{{ command_turns_toolchain }}", --path, "{{ item }}"]
-      loop: "{{ command_turns.folders }}"
+      loop: "{{ folders }}"
       when: rustup_overrides.stdout is not search('(?m)^' ~ (item | regex_escape) ~ '\s+' ~ command_turns_toolchain ~ '\s*$')
       changed_when: true
 
+    # rustup says behind the path when the folder itself is gone.
     - name: Give the folders that left the list their toolchain back
       ansible.builtin.command:
         argv: ["{{ rustup }}", override, unset, --path, "{{ item }}"]
       loop: >-
         {{ rustup_overrides.stdout
-        | regex_findall('(?m)^(.*?)\s+' ~ command_turns_toolchain ~ '\s*$')
-        | difference(command_turns.folders) }}
+        | regex_findall('(?m)^(.*?)(?: \(not a directory\))?\s+' ~ command_turns_toolchain ~ '\s*$')
+        | difference(folders) }}
       changed_when: true
 
     - name: Create the settings of every zsh
@@ -122,10 +125,13 @@
         dest: "{{ home_directory }}/.zshenv"
         force: false
         mode: "0600"
+      register: zshenv
 
     # An agent starts a zsh for each command, and that zsh reads this file. A shell that is
     # already open does not, and neither does a program that starts a script without zsh.
+    # A dry run has not created the file.
     - name: Tell the scripts of the repositories how to take a turn
+      when: not (ansible_check_mode and zshenv is changed)
       ansible.builtin.blockinfile:
         path: "{{ home_directory }}/.zshenv"
         marker: "# {mark} ANSIBLE MANAGED: macbook-playbook, command turns"
