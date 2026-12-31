@@ -30,7 +30,7 @@ Default review models and fallback chains live in `~/.agents/converge.json`
 
 Default review models:
 - `codex`: `gpt-6.3-astra` (`high` reasoning effort)
-- `claude`: `claude-opus-5-5` (`high` effort)
+- `claude`: `claude-opus-5-6` (`high` effort)
 - `gemini`: `gemini-4-neon-high` (via `agy`)
 
 When the user specifies a reviewer or model for the task, pass it explicitly:
@@ -38,7 +38,7 @@ When the user specifies a reviewer or model for the task, pass it explicitly:
 ```bash
 --reviewer gemini
 --reviewer codex:gpt-6.2-sol --effort xhigh
---reviewer claude:claude-opus-5-5 --effort high
+--reviewer claude:claude-opus-5-6 --effort high
 ```
 
 If a provider is out of credits/usage, rate-limited, unauthenticated, or

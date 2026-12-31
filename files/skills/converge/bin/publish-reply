@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", help="owner/name; defaults to the current repo")
     ap.add_argument(
         "--author",
-        help="the authoring agent named in the header, e.g. 'Claude Code (claude-opus-5-5)', 'Codex (gpt-6.3-astra)', or 'Antigravity (Gemini 4 Neon)'",
+        help="the authoring agent named in the header, e.g. 'Claude Code (claude-opus-5-6)', 'Codex (gpt-6.3-astra)', or 'Antigravity (Gemini 4 Neon)'",
     )
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--self-test", action="store_true")
