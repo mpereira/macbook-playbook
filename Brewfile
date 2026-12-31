@@ -68,6 +68,10 @@ brew "llama.cpp"
 brew "ollama"
 cask "lm-studio"
 
+# Windows 11 in a virtual machine, where mpereira-org's Windows builds run and
+# are tested. Nothing starts by itself: a virtual machine runs when asked for.
+cask "utm"
+
 # Apps.
 cask "secretive"
 cask "ghostty"
